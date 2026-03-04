@@ -1,0 +1,118 @@
+{
+  "timestamp": "2026-01-24T12:57:32.422Z",
+  "summary": {
+    "totalTests": 6,
+    "passedTests": 6,
+    "failedTests": 0,
+    "totalErrors": 0,
+    "totalWarnings": 0,
+    "overallStatus": "PASS"
+  },
+  "integrationResults": {
+    "gradleCMake": {
+      "cmakeArgumentsPassed": true,
+      "codegenCoordination": true,
+      "buildOrderDependencies": true,
+      "environmentVariables": 2
+    },
+    "gradleAutolinking": {
+      "reactPluginIntegration": true,
+      "architectureDetection": true,
+      "configurationValidation": true,
+      "buildSystemCoordination": true
+    },
+    "cmakeAutolinking": {
+      "libraryTargetNaming": true,
+      "conditionalCodegenIntegration": true,
+      "sourceFileOrganization": true,
+      "includeDirectoryCoordination": true,
+      "linkingConfiguration": true
+    },
+    "fullBuildPipeline": {
+      "architecturePropagation": {
+        "Old Architecture": {
+          "autolinkingCodegenConfig": false,
+          "gradleArchDetection": true,
+          "gradleCodegenHandling": true,
+          "cmakeArchSupport": true,
+          "cmakeConditionalCodegen": true,
+          "pipelineConsistent": true
+        },
+        "New Architecture": {
+          "autolinkingCodegenConfig": true,
+          "gradleArchDetection": true,
+          "gradleCodegenHandling": true,
+          "cmakeArchSupport": true,
+          "cmakeConditionalCodegen": true,
+          "pipelineConsistent": true
+        }
+      },
+      "errorHandlingIntegration": true,
+      "validationResults": {
+        "errors": 0,
+        "warnings": 0,
+        "suggestions": 0
+      }
+    },
+    "crossPlatformConsistency": {
+      "versionConsistency": true,
+      "namingConsistency": true,
+      "architectureSupportConsistency": true,
+      "androidNewArchSupport": true,
+      "iosNewArchSupport": true
+    },
+    "buildPerformance": {
+      "averageConfigurationTime": 0.5208792,
+      "averageValidationTime": 0.2268834,
+      "configurationSamples": 10,
+      "validationSamples": 5,
+      "performanceAcceptable": true
+    }
+  },
+  "testResults": [
+    {
+      "name": "Gradle + CMake Integration",
+      "status": "PASS",
+      "duration": 0,
+      "result": "Gradle + CMake integration validated successfully"
+    },
+    {
+      "name": "Gradle + Autolinking Integration",
+      "status": "PASS",
+      "duration": 1,
+      "result": "Gradle + Autolinking integration validated successfully"
+    },
+    {
+      "name": "CMake + Autolinking Integration",
+      "status": "PASS",
+      "duration": 1,
+      "result": "CMake + Autolinking integration validated successfully"
+    },
+    {
+      "name": "Full Build Pipeline Integration",
+      "status": "PASS",
+      "duration": 2,
+      "result": "Full build pipeline integration validated for 2 architectures"
+    },
+    {
+      "name": "Cross-Platform Consistency",
+      "status": "PASS",
+      "duration": 2,
+      "result": "Cross-platform consistency validated successfully"
+    },
+    {
+      "name": "Build Performance Integration",
+      "status": "PASS",
+      "duration": 6,
+      "result": "Build performance integration validated: config=0.52ms, validation=0.23ms"
+    }
+  ],
+  "errors": [],
+  "warnings": [],
+  "requirements": {
+    "3.4": {
+      "description": "Integration testing for build system components",
+      "status": "PASS"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "timestamp": "2026-01-24T11:03:37.654Z",
+  "validationResults": {
+    "total": 7,
+    "passed": 7,
+    "failed": 0
+  },
+  "errors": [],
+  "warnings": [
+    "gradle.properties not found - performance settings not configured"
+  ],
+  "info": [
+    "Validating codegen output caching...",
+    "Codegen caching validation passed",
+    "Validating incremental compilation support...",
+    "Compiler caching (ccache) support detected",
+    "Incremental compilation validation passed",
+    "Validating CMake performance optimizations...",
+    "Link-time optimization (LTO) enabled",
+    "File system operation minimization enabled",
+    "CMake optimization validation passed",
+    "Validating build artifact cleanup...",
+    "Build artifact cleanup validation passed",
+    "Validating Gradle daemon optimizations...",
+    "Gradle optimization validation passed",
+    "Validating build output caching...",
+    "6/6 task types configured for caching",
+    "Build output caching validation passed",
+    "Validating performance reporting...",
+    "Performance reporting validation passed"
+  ]
+}

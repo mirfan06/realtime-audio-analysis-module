@@ -1,0 +1,38 @@
+# Never ship dependencies
+node_modules/
+**/node_modules/**
+
+# Native build artifacts
+android/build/
+ios/build/
+ios/Pods/
+cpp/build/
+
+# Tooling
+.gradle/
+.idea/
+.vscode/
+*.log
+*.tgz
+
+# Tests / examples
+__tests__/
+__mocks__/
+__fixtures__/
+example/
+testing/
+test-module-linking.js
+**/test-*.js
+**/*.spec.*
+**/*.test.*
+
+# Source control / OS
+.git/
+.gitignore
+.DS_Store
+
+# Source maps only
+src/**/*.map
+lib/**/*.map
+
+react-native-realtime-audio-analysis*

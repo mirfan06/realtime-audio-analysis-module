@@ -1,0 +1,383 @@
+{
+  "timestamp": "2026-01-24T12:57:32.423Z",
+  "summary": {
+    "totalSuites": 3,
+    "passedSuites": 1,
+    "failedSuites": 2,
+    "totalTests": 17,
+    "passedTests": 15,
+    "failedTests": 2,
+    "totalErrors": 3,
+    "totalWarnings": 0,
+    "executionTime": 590,
+    "successRate": "33.3",
+    "testSuccessRate": "88.2"
+  },
+  "testSuites": [
+    {
+      "name": "Comprehensive Build System Tests",
+      "description": "Core build system testing with architecture scenarios, compatibility tests, and performance benchmarks",
+      "requirements": [
+        "2.5",
+        "3.4"
+      ],
+      "status": "failed"
+    },
+    {
+      "name": "Build System Test Configurations",
+      "description": "Test configurations for different architecture scenarios and edge cases",
+      "requirements": [
+        "2.5"
+      ],
+      "status": "error"
+    },
+    {
+      "name": "Build System Integration Tests",
+      "description": "Integration tests for Gradle, CMake, and autolinking components",
+      "requirements": [
+        "3.4"
+      ],
+      "status": "passed"
+    }
+  ],
+  "suiteResults": [
+    {
+      "name": "Comprehensive Build System Tests",
+      "status": "FAIL",
+      "duration": 571,
+      "requirements": [
+        "2.5",
+        "3.4"
+      ],
+      "testResults": [
+        {
+          "name": "Old Architecture Configuration",
+          "status": "PASS",
+          "duration": 3,
+          "result": "Old Architecture configuration validated successfully"
+        },
+        {
+          "name": "New Architecture Configuration",
+          "status": "PASS",
+          "duration": 5,
+          "result": "New Architecture configuration validated successfully"
+        },
+        {
+          "name": "Mixed Environment Configuration",
+          "status": "FAIL",
+          "duration": 4,
+          "error": "Should detect New Architecture from gradle.properties"
+        },
+        {
+          "name": "Gradle Integration",
+          "status": "PASS",
+          "duration": 1,
+          "result": "Gradle integration validated successfully"
+        },
+        {
+          "name": "CMake Integration",
+          "status": "FAIL",
+          "duration": 0,
+          "error": "CMake Old Architecture fallback missing"
+        },
+        {
+          "name": "Autolinking Integration",
+          "status": "PASS",
+          "duration": 19,
+          "result": "Autolinking integration validated successfully"
+        },
+        {
+          "name": "React Native Version Compatibility",
+          "status": "PASS",
+          "duration": 1,
+          "result": "React Native version compatibility validated for range: >=0.68.0"
+        },
+        {
+          "name": "Build Tool Version Compatibility",
+          "status": "PASS",
+          "duration": 4,
+          "result": "Build tool version compatibility validated successfully"
+        },
+        {
+          "name": "Build Configuration Performance",
+          "status": "PASS",
+          "duration": 24,
+          "result": "Build configuration performance benchmarked: Old=1.54ms, New=0.80ms"
+        },
+        {
+          "name": "Build Validation Performance",
+          "status": "PASS",
+          "duration": 241,
+          "result": "Build validation performance benchmarked: avg=48.03ms, min=29.62ms, max=110.13ms"
+        },
+        {
+          "name": "Architecture Detection Performance",
+          "status": "PASS",
+          "duration": 266,
+          "result": "Architecture detection performance benchmarked across 3 scenarios"
+        }
+      ],
+      "errors": [
+        "❌ FAIL: Mixed Environment Configuration - Should detect New Architecture from gradle.properties (4ms)",
+        "❌ FAIL: CMake Integration - CMake Old Architecture fallback missing (0ms)"
+      ],
+      "warnings": [],
+      "performanceMetrics": {
+        "buildConfiguration": {
+          "Old Architecture": {
+            "average": 1.5384084999999998,
+            "minimum": 0.612708,
+            "maximum": 4.951,
+            "iterations": 10
+          },
+          "New Architecture": {
+            "average": 0.8001580999999998,
+            "minimum": 0.582208,
+            "maximum": 1.203625,
+            "iterations": 10
+          }
+        },
+        "buildValidation": {
+          "average": 48.0345586,
+          "minimum": 29.624292,
+          "maximum": 110.126959,
+          "iterations": 5
+        },
+        "architectureDetection": {
+          "Environment Variable Only": {
+            "average": 0.6475187100000003,
+            "minimum": 0.470917,
+            "maximum": 1.295875
+          },
+          "Gradle Properties Only": {
+            "average": 1.1353753800000002,
+            "minimum": 0.732333,
+            "maximum": 3.983166
+          },
+          "No Architecture Indicators": {
+            "average": 0.8462787599999997,
+            "minimum": 0.699,
+            "maximum": 1.214334
+          }
+        }
+      },
+      "integrationResults": {}
+    },
+    {
+      "name": "Build System Test Configurations",
+      "status": "ERROR",
+      "duration": 1,
+      "requirements": [
+        "2.5"
+      ],
+      "error": "tester.run is not a function",
+      "testResults": [],
+      "errors": [
+        "tester.run is not a function"
+      ],
+      "warnings": []
+    },
+    {
+      "name": "Build System Integration Tests",
+      "status": "PASS",
+      "duration": 13,
+      "requirements": [
+        "3.4"
+      ],
+      "testResults": [
+        {
+          "name": "Gradle + CMake Integration",
+          "status": "PASS",
+          "duration": 0,
+          "result": "Gradle + CMake integration validated successfully"
+        },
+        {
+          "name": "Gradle + Autolinking Integration",
+          "status": "PASS",
+          "duration": 1,
+          "result": "Gradle + Autolinking integration validated successfully"
+        },
+        {
+          "name": "CMake + Autolinking Integration",
+          "status": "PASS",
+          "duration": 1,
+          "result": "CMake + Autolinking integration validated successfully"
+        },
+        {
+          "name": "Full Build Pipeline Integration",
+          "status": "PASS",
+          "duration": 2,
+          "result": "Full build pipeline integration validated for 2 architectures"
+        },
+        {
+          "name": "Cross-Platform Consistency",
+          "status": "PASS",
+          "duration": 2,
+          "result": "Cross-platform consistency validated successfully"
+        },
+        {
+          "name": "Build Performance Integration",
+          "status": "PASS",
+          "duration": 6,
+          "result": "Build performance integration validated: config=0.52ms, validation=0.23ms"
+        }
+      ],
+      "errors": [],
+      "warnings": [],
+      "performanceMetrics": {},
+      "integrationResults": {
+        "gradleCMake": {
+          "cmakeArgumentsPassed": true,
+          "codegenCoordination": true,
+          "buildOrderDependencies": true,
+          "environmentVariables": 2
+        },
+        "gradleAutolinking": {
+          "reactPluginIntegration": true,
+          "architectureDetection": true,
+          "configurationValidation": true,
+          "buildSystemCoordination": true
+        },
+        "cmakeAutolinking": {
+          "libraryTargetNaming": true,
+          "conditionalCodegenIntegration": true,
+          "sourceFileOrganization": true,
+          "includeDirectoryCoordination": true,
+          "linkingConfiguration": true
+        },
+        "fullBuildPipeline": {
+          "architecturePropagation": {
+            "Old Architecture": {
+              "autolinkingCodegenConfig": false,
+              "gradleArchDetection": true,
+              "gradleCodegenHandling": true,
+              "cmakeArchSupport": true,
+              "cmakeConditionalCodegen": true,
+              "pipelineConsistent": true
+            },
+            "New Architecture": {
+              "autolinkingCodegenConfig": true,
+              "gradleArchDetection": true,
+              "gradleCodegenHandling": true,
+              "cmakeArchSupport": true,
+              "cmakeConditionalCodegen": true,
+              "pipelineConsistent": true
+            }
+          },
+          "errorHandlingIntegration": true,
+          "validationResults": {
+            "errors": 0,
+            "warnings": 0,
+            "suggestions": 0
+          }
+        },
+        "crossPlatformConsistency": {
+          "versionConsistency": true,
+          "namingConsistency": true,
+          "architectureSupportConsistency": true,
+          "androidNewArchSupport": true,
+          "iosNewArchSupport": true
+        },
+        "buildPerformance": {
+          "averageConfigurationTime": 0.5208792,
+          "averageValidationTime": 0.2268834,
+          "configurationSamples": 10,
+          "validationSamples": 5,
+          "performanceAcceptable": true
+        }
+      }
+    }
+  ],
+  "requirementsCoverage": {
+    "2.5": {
+      "testSuites": [
+        {
+          "name": "Comprehensive Build System Tests",
+          "status": "failed"
+        },
+        {
+          "name": "Build System Test Configurations",
+          "status": "error"
+        }
+      ],
+      "status": "POORLY_COVERED",
+      "coverage": 0
+    },
+    "3.4": {
+      "testSuites": [
+        {
+          "name": "Comprehensive Build System Tests",
+          "status": "failed"
+        },
+        {
+          "name": "Build System Integration Tests",
+          "status": "passed"
+        }
+      ],
+      "status": "PARTIALLY_COVERED",
+      "coverage": 50
+    }
+  },
+  "performanceAnalysis": {
+    "buildConfiguration": {
+      "samples": [
+        {
+          "suite": "Comprehensive Build System Tests",
+          "architecture": "Old Architecture",
+          "average": 1.5384084999999998,
+          "minimum": 0.612708,
+          "maximum": 4.951
+        },
+        {
+          "suite": "Comprehensive Build System Tests",
+          "architecture": "New Architecture",
+          "average": 0.8001580999999998,
+          "minimum": 0.582208,
+          "maximum": 1.203625
+        }
+      ],
+      "averageTime": 1.1692832999999998,
+      "minTime": 0.582208,
+      "maxTime": 4.951
+    },
+    "buildValidation": {
+      "samples": [
+        {
+          "suite": "Comprehensive Build System Tests",
+          "average": 48.0345586,
+          "minimum": 29.624292,
+          "maximum": 110.126959
+        }
+      ],
+      "averageTime": 48.0345586,
+      "minTime": 29.624292,
+      "maxTime": 110.126959
+    },
+    "architectureDetection": {
+      "samples": [],
+      "averageTime": 0,
+      "minTime": null,
+      "maxTime": 0
+    }
+  },
+  "recommendations": [
+    {
+      "type": "CRITICAL",
+      "category": "Test Failures",
+      "message": "2 test suite(s) failed. Review and fix failing tests before deployment.",
+      "action": "Fix failing test suites and re-run comprehensive tests"
+    },
+    {
+      "type": "HIGH",
+      "category": "Error Handling",
+      "message": "3 error(s) detected across test suites.",
+      "action": "Review error logs and implement fixes for detected issues"
+    },
+    {
+      "type": "MEDIUM",
+      "category": "Test Coverage",
+      "message": "Requirements 2.5, 3.4 have insufficient test coverage.",
+      "action": "Add additional test cases to improve requirements coverage"
+    }
+  ]
+}

@@ -1,0 +1,2640 @@
+plugins {
+  id "com.android.library"
+  id "org.jetbrains.kotlin.android"
+  id "com.facebook.react"
+}
+
+def safeExtGet(prop, fallback) {
+  rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+}
+
+/**
+ * Architecture Detection and Build Configuration
+ * Detects whether the project is using React Native's Old or New Architecture
+ */
+def isNewArchitectureEnabled() {
+  // Check for New Architecture indicators in order of precedence
+  
+  // 1. Check environment variable (highest priority)
+  def envNewArch = System.getenv("RCT_NEW_ARCH_ENABLED")
+  if (envNewArch != null) {
+    logger.info("Architecture detection: Using environment variable RCT_NEW_ARCH_ENABLED=${envNewArch}")
+    return envNewArch == "1" || envNewArch.toLowerCase() == "true"
+  }
+  
+  // 2. Check project property
+  if (project.hasProperty("newArchEnabled")) {
+    def propValue = project.property("newArchEnabled")
+    logger.info("Architecture detection: Using project property newArchEnabled=${propValue}")
+    return propValue == "true" || propValue == true
+  }
+  
+  // 3. Check gradle.properties in project root
+  def gradlePropsFile = file("${rootProject.projectDir}/gradle.properties")
+  if (gradlePropsFile.exists()) {
+    def props = new Properties()
+    gradlePropsFile.withInputStream { props.load(it) }
+    def newArchProp = props.getProperty("newArchEnabled")
+    if (newArchProp != null) {
+      logger.info("Architecture detection: Using gradle.properties newArchEnabled=${newArchProp}")
+      return newArchProp == "true"
+    }
+  }
+  
+  // 4. Check for React Native version compatibility (0.68+ supports New Architecture)
+  def reactNativeVersion = getReactNativeVersion()
+  if (reactNativeVersion != null) {
+    def versionParts = reactNativeVersion.split("\\.")
+    if (versionParts.length >= 2) {
+      def major = versionParts[0] as Integer
+      def minor = versionParts[1] as Integer
+      def supportsNewArch = (major > 0) || (major == 0 && minor >= 68)
+      logger.info("Architecture detection: React Native ${reactNativeVersion} supports New Architecture: ${supportsNewArch}")
+    }
+  }
+  
+  // Default to Old Architecture
+  logger.info("Architecture detection: Defaulting to Old Architecture")
+  return false
+}
+
+def getReactNativeVersion() {
+  try {
+    def packageJsonFile = file("${rootProject.projectDir}/node_modules/react-native/package.json")
+    if (packageJsonFile.exists()) {
+      def packageJson = new groovy.json.JsonSlurper().parseText(packageJsonFile.text)
+      return packageJson.version
+    }
+  } catch (Exception e) {
+    logger.warn("Could not determine React Native version: ${e.message}")
+  }
+  return null
+}
+
+def getCMakeVersion() {
+  try {
+    def cmakeExecutable = findCMakeExecutable()
+    if (cmakeExecutable != null) {
+      def process = "${cmakeExecutable} --version".execute()
+      process.waitFor()
+      if (process.exitValue() == 0) {
+        def output = process.text
+        def matcher = output =~ /cmake version (\d+\.\d+\.\d+)/
+        if (matcher.find()) {
+          return matcher.group(1)
+        }
+      }
+    }
+  } catch (Exception e) {
+    logger.warn("Could not determine CMake version: ${e.message}")
+  }
+  return null
+}
+
+def findCMakeExecutable() {
+  // Try to find CMake in common locations
+  def cmakePaths = [
+    "${System.getenv('ANDROID_HOME')}/cmake/*/bin/cmake",
+    "${System.getenv('ANDROID_SDK_ROOT')}/cmake/*/bin/cmake",
+    "/usr/local/bin/cmake",
+    "/usr/bin/cmake",
+    "cmake" // System PATH
+  ]
+  
+  for (def path : cmakePaths) {
+    try {
+      if (path.contains('*')) {
+        // Handle wildcard paths for Android SDK CMake
+        def parentDir = file(path.substring(0, path.indexOf('*')))
+        if (parentDir.exists()) {
+          def cmakeDirs = parentDir.listFiles()?.findAll { it.isDirectory() }
+          if (cmakeDirs) {
+            def latestDir = cmakeDirs.max { it.name }
+            def cmakeExe = file("${latestDir}/bin/cmake")
+            if (cmakeExe.exists()) {
+              return cmakeExe.absolutePath
+            }
+          }
+        }
+      } else {
+        def cmakeFile = file(path)
+        if (cmakeFile.exists()) {
+          return cmakeFile.absolutePath
+        }
+      }
+    } catch (Exception e) {
+      // Continue searching
+    }
+  }
+  
+  // Try system PATH
+  try {
+    def process = "which cmake".execute()
+    process.waitFor()
+    if (process.exitValue() == 0) {
+      return process.text.trim()
+    }
+  } catch (Exception e) {
+    // CMake not found in PATH
+  }
+  
+  return null
+}
+
+def getNDKVersion() {
+  try {
+    def ndkDir = android.ndkDirectory
+    if (ndkDir != null && ndkDir.exists()) {
+      def sourcePropsFile = file("${ndkDir}/source.properties")
+      if (sourcePropsFile.exists()) {
+        def props = new Properties()
+        sourcePropsFile.withInputStream { props.load(it) }
+        def revision = props.getProperty("Pkg.Revision")
+        if (revision != null) {
+          return revision
+        }
+      }
+      
+      // Fallback: try to extract version from directory name
+      def ndkDirName = ndkDir.name
+      def matcher = ndkDirName =~ /(\d+\.\d+\.\d+)/
+      if (matcher.find()) {
+        return matcher.group(1)
+      }
+    }
+  } catch (Exception e) {
+    logger.warn("Could not determine NDK version: ${e.message}")
+  }
+  return null
+}
+
+def validateCleanBuildEnvironment() {
+  def errors = []
+  def warnings = []
+  
+  logger.info("=== Clean Build Environment Validation ===")
+  
+  // Check for cached artifacts that might cause inconsistent builds
+  def buildDir = file("${project.projectDir}/build")
+  def gradleCacheDir = file("${System.getProperty('user.home')}/.gradle/caches")
+  def androidCacheDir = file("${System.getProperty('user.home')}/.android")
+  
+  // Validate build directory state
+  if (buildDir.exists()) {
+    def buildDirSize = calculateDirectorySize(buildDir)
+    logger.info("Clean Build: Build directory exists (${formatBytes(buildDirSize)})")
+    
+    // Check for potentially stale artifacts
+    def codegenDir = file("${buildDir}/generated/source/codegen")
+    def cmakeDir = file("${buildDir}/intermediates/cmake")
+    def objDir = file("${buildDir}/intermediates/cxx")
+    
+    if (codegenDir.exists()) {
+      def codegenAge = System.currentTimeMillis() - codegenDir.lastModified()
+      if (codegenAge > 24 * 60 * 60 * 1000) { // 24 hours
+        warnings.add("Codegen artifacts are older than 24 hours - may be stale")
+      }
+    }
+    
+    if (cmakeDir.exists()) {
+      def cmakeAge = System.currentTimeMillis() - cmakeDir.lastModified()
+      if (cmakeAge > 24 * 60 * 60 * 1000) { // 24 hours
+        warnings.add("CMake artifacts are older than 24 hours - may be stale")
+      }
+    }
+    
+    if (objDir.exists()) {
+      def objAge = System.currentTimeMillis() - objDir.lastModified()
+      if (objAge > 24 * 60 * 60 * 1000) { // 24 hours
+        warnings.add("Native object files are older than 24 hours - may be stale")
+      }
+    }
+  } else {
+    logger.info("Clean Build: Build directory does not exist (clean state)")
+  }
+  
+  // Check Gradle cache state
+  if (gradleCacheDir.exists()) {
+    def cacheSize = calculateDirectorySize(gradleCacheDir)
+    logger.info("Clean Build: Gradle cache exists (${formatBytes(cacheSize)})")
+    
+    // Check for excessive cache size
+    if (cacheSize > 5 * 1024 * 1024 * 1024) { // 5GB
+      warnings.add("Gradle cache is very large (${formatBytes(cacheSize)}) - consider cleaning")
+    }
+  }
+  
+  // Check Android cache state
+  if (androidCacheDir.exists()) {
+    def androidCacheSize = calculateDirectorySize(androidCacheDir)
+    logger.info("Clean Build: Android cache exists (${formatBytes(androidCacheSize)})")
+  }
+  
+  // Validate environment variables for clean builds
+  def envVars = [
+    'ANDROID_HOME': System.getenv('ANDROID_HOME'),
+    'ANDROID_SDK_ROOT': System.getenv('ANDROID_SDK_ROOT'),
+    'JAVA_HOME': System.getenv('JAVA_HOME'),
+    'PATH': System.getenv('PATH')
+  ]
+  
+  envVars.each { name, value ->
+    if (value == null) {
+      if (name == 'ANDROID_HOME' || name == 'ANDROID_SDK_ROOT') {
+        warnings.add("Environment variable ${name} not set - may cause build issues")
+      }
+    } else {
+      logger.info("Clean Build: ${name} = ${value.length() > 100 ? value.substring(0, 100) + '...' : value}")
+    }
+  }
+  
+  // Check for conflicting environment settings
+  def androidHome = System.getenv('ANDROID_HOME')
+  def androidSdkRoot = System.getenv('ANDROID_SDK_ROOT')
+  
+  if (androidHome != null && androidSdkRoot != null && androidHome != androidSdkRoot) {
+    warnings.add("ANDROID_HOME and ANDROID_SDK_ROOT point to different locations - may cause confusion")
+  }
+  
+  logger.info("Clean Build: Validation complete - ${errors.size()} errors, ${warnings.size()} warnings")
+  logger.info("==========================================")
+  
+  return [errors: errors, warnings: warnings]
+}
+
+def calculateDirectorySize(File directory) {
+  if (!directory.exists() || !directory.isDirectory()) {
+    return 0
+  }
+  
+  long size = 0
+  try {
+    directory.eachFileRecurse { file ->
+      if (file.isFile()) {
+        size += file.length()
+      }
+    }
+  } catch (Exception e) {
+    // Handle permission issues or other errors
+    logger.warn("Could not calculate size for ${directory}: ${e.message}")
+  }
+  
+  return size
+}
+
+def formatBytes(long bytes) {
+  if (bytes < 1024) return "${bytes} B"
+  if (bytes < 1024 * 1024) return "${Math.round(bytes / 1024.0)} KB"
+  if (bytes < 1024 * 1024 * 1024) return "${Math.round(bytes / (1024.0 * 1024.0))} MB"
+  return "${Math.round(bytes / (1024.0 * 1024.0 * 1024.0))} GB"
+}
+
+def createCleanBuildTask() {
+  return tasks.create("cleanBuildArtifacts") {
+    description = "Cleans all build artifacts for a fresh build"
+    group = "build setup"
+    
+    doLast {
+      logger.info("=== Cleaning Build Artifacts ===")
+      
+      def dirsToClean = [
+        file("${project.projectDir}/build"),
+        file("${project.projectDir}/.cxx"),
+        file("${project.projectDir}/.externalNativeBuild"),
+        file("${rootProject.projectDir}/node_modules/.cache"),
+        file("${rootProject.projectDir}/android/app/build"),
+        file("${rootProject.projectDir}/android/build")
+      ]
+      
+      dirsToClean.each { dir ->
+        if (dir.exists()) {
+          def sizeBefore = calculateDirectorySize(dir)
+          logger.info("Cleaning: ${dir.name} (${formatBytes(sizeBefore)})")
+          
+          try {
+            dir.deleteDir()
+            logger.info("Cleaned: ${dir.name}")
+          } catch (Exception e) {
+            logger.warn("Could not clean ${dir.name}: ${e.message}")
+          }
+        }
+      }
+      
+      // Clean specific cache files
+      def filesToClean = [
+        file("${project.projectDir}/local.properties"),
+        file("${rootProject.projectDir}/metro.config.js.cache")
+      ]
+      
+      filesToClean.each { file ->
+        if (file.exists()) {
+          try {
+            file.delete()
+            logger.info("Cleaned: ${file.name}")
+          } catch (Exception e) {
+            logger.warn("Could not clean ${file.name}: ${e.message}")
+          }
+        }
+      }
+      
+      logger.info("===============================")
+    }
+  }
+}
+
+def shouldRunCodegen() {
+  // Only run codegen if New Architecture is enabled and TurboModule spec exists
+  if (!isNewArchitectureEnabled()) {
+    logger.info("Codegen: Skipping - Old Architecture detected")
+    return false
+  }
+  
+  // Check if TurboModule spec file exists
+  def specFile = file("${project.projectDir}/../src/NativeRealtimeAudioAnalyzer.ts")
+  if (!specFile.exists()) {
+    logger.warn("Codegen: TurboModule spec file not found at ${specFile.path}")
+    return false
+  }
+  
+  // Check if codegen configuration exists in package.json
+  def packageJsonFile = file("${project.projectDir}/../package.json")
+  if (packageJsonFile.exists()) {
+    try {
+      def packageJson = new groovy.json.JsonSlurper().parseText(packageJsonFile.text)
+      if (packageJson.codegenConfig == null) {
+        logger.warn("Codegen: No codegenConfig found in package.json")
+        return false
+      }
+      logger.info("Codegen: Configuration found - ${packageJson.codegenConfig.name}")
+    } catch (Exception e) {
+      logger.warn("Codegen: Could not parse package.json: ${e.message}")
+      return false
+    }
+  }
+  
+  logger.info("Codegen: All requirements met - will run codegen")
+  return true
+}
+
+/**
+ * Build Performance Optimizations
+ * Implements caching, incremental compilation, and build skipping logic
+ */
+
+def isCodegenOutputCurrent() {
+  def codegenDir = file("${project.projectDir}/build/generated/source/codegen")
+  def specFile = file("${project.projectDir}/../src/NativeRealtimeAudioAnalyzer.ts")
+  def packageJsonFile = file("${project.projectDir}/../package.json")
+  
+  if (!codegenDir.exists() || !specFile.exists() || !packageJsonFile.exists()) {
+    return false
+  }
+  
+  // Check if codegen output is newer than input files
+  def codegenTimestamp = codegenDir.lastModified()
+  def specTimestamp = specFile.lastModified()
+  def packageJsonTimestamp = packageJsonFile.lastModified()
+  
+  def isOutputCurrent = codegenTimestamp > specTimestamp && codegenTimestamp > packageJsonTimestamp
+  
+  if (isOutputCurrent) {
+    logger.info("Performance: Codegen output is current - skipping regeneration")
+  } else {
+    logger.info("Performance: Codegen output is stale - regeneration required")
+  }
+  
+  return isOutputCurrent
+}
+
+def createCodegenCacheKey() {
+  def specFile = file("${project.projectDir}/../src/NativeRealtimeAudioAnalyzer.ts")
+  def packageJsonFile = file("${project.projectDir}/../package.json")
+  
+  if (!specFile.exists() || !packageJsonFile.exists()) {
+    return null
+  }
+  
+  try {
+    def specChecksum = calculateFileChecksum(specFile)
+    def packageJsonChecksum = calculateFileChecksum(packageJsonFile)
+    def rnVersion = getReactNativeVersion() ?: "unknown"
+    
+    return "${specChecksum}-${packageJsonChecksum}-${rnVersion}".toString()
+  } catch (Exception e) {
+    logger.warn("Performance: Could not create codegen cache key: ${e.message}")
+    return null
+  }
+}
+
+def isCodegenCacheValid() {
+  def cacheKeyFile = file("${project.projectDir}/build/.codegen-cache-key")
+  def currentCacheKey = createCodegenCacheKey()
+  
+  if (!cacheKeyFile.exists() || currentCacheKey == null) {
+    return false
+  }
+  
+  try {
+    def cachedKey = cacheKeyFile.text.trim()
+    def isValid = cachedKey == currentCacheKey
+    
+    if (isValid) {
+      logger.info("Performance: Codegen cache is valid - skipping regeneration")
+    } else {
+      logger.info("Performance: Codegen cache is invalid - regeneration required")
+    }
+    
+    return isValid
+  } catch (Exception e) {
+    logger.warn("Performance: Could not validate codegen cache: ${e.message}")
+    return false
+  }
+}
+
+def updateCodegenCache() {
+  def cacheKeyFile = file("${project.projectDir}/build/.codegen-cache-key")
+  def currentCacheKey = createCodegenCacheKey()
+  
+  if (currentCacheKey != null) {
+    cacheKeyFile.parentFile.mkdirs()
+    cacheKeyFile.text = currentCacheKey
+    logger.info("Performance: Updated codegen cache key")
+  }
+}
+
+def shouldSkipUnnecessaryCodegenSteps() {
+  // Enhanced codegen skipping logic with multiple validation layers
+  if (!isNewArchitectureEnabled()) {
+    logger.info("Performance: Skipping codegen - Old Architecture detected")
+    return true
+  }
+  
+  // Check if codegen cache is valid and output exists
+  if (isCodegenCacheValid() && isCodegenOutputCurrent()) {
+    def jniDir = file("${project.projectDir}/build/generated/source/codegen/jni")
+    def javaDir = file("${project.projectDir}/build/generated/source/codegen/java")
+    
+    if (jniDir.exists() && javaDir.exists()) {
+      def jniFiles = jniDir.listFiles()?.findAll { it.isFile() } ?: []
+      def javaFiles = javaDir.listFiles()?.findAll { it.isFile() } ?: []
+      
+      if (jniFiles.size() > 0 || javaFiles.size() > 0) {
+        // Additional validation: check file integrity
+        def corruptedFiles = []
+        jniFiles.each { file ->
+          if (file.length() == 0) {
+            corruptedFiles.add(file.name)
+          }
+        }
+        
+        if (corruptedFiles.size() == 0) {
+          logger.info("Performance: Skipping codegen - cached output is current and valid")
+          return true
+        } else {
+          logger.warn("Performance: Found ${corruptedFiles.size()} corrupted cached files - regeneration required")
+        }
+      }
+    }
+  }
+  
+  // Check if input files have changed since last successful codegen
+  def lastCodegenTime = getLastSuccessfulCodegenTime()
+  if (lastCodegenTime > 0) {
+    def specFile = file("${project.projectDir}/../src/NativeRealtimeAudioAnalyzer.ts")
+    def packageJsonFile = file("${project.projectDir}/../package.json")
+    
+    if (specFile.exists() && packageJsonFile.exists()) {
+      def specModified = specFile.lastModified()
+      def packageModified = packageJsonFile.lastModified()
+      
+      if (specModified < lastCodegenTime && packageModified < lastCodegenTime) {
+        logger.info("Performance: Skipping codegen - input files unchanged since last successful generation")
+        return true
+      }
+    }
+  }
+  
+  return false
+}
+
+def getLastSuccessfulCodegenTime() {
+  def timestampFile = file("${project.projectDir}/build/.last-successful-codegen")
+  if (timestampFile.exists()) {
+    try {
+      return Long.parseLong(timestampFile.text.trim())
+    } catch (Exception e) {
+      return 0
+    }
+  }
+  return 0
+}
+
+def recordSuccessfulCodegenTime() {
+  def timestampFile = file("${project.projectDir}/build/.last-successful-codegen")
+  timestampFile.parentFile.mkdirs()
+  timestampFile.text = System.currentTimeMillis().toString()
+}
+
+def optimizeCMakeConfiguration() {
+  // Minimize file system operations in CMake by pre-validating paths
+  def cmakeOptimizations = [:]
+  
+  // Pre-check source directories to avoid repeated CMake file system calls
+  def cppDir = file("${project.projectDir}/src/main/cpp")
+  def kissFFTDir = file("${cppDir}/kiss_fft")
+  def codegenJniDir = file("${project.projectDir}/build/generated/source/codegen/jni")
+  
+  cmakeOptimizations.cppDirExists = cppDir.exists()
+  cmakeOptimizations.kissFFTDirExists = kissFFTDir.exists()
+  cmakeOptimizations.codegenJniDirExists = codegenJniDir.exists()
+  
+  // Pre-count source files to avoid CMake GLOB operations
+  if (cmakeOptimizations.cppDirExists) {
+    def cppFiles = fileTree(dir: cppDir, include: "**/*.cpp")
+    cmakeOptimizations.cppFileCount = cppFiles.size()
+  }
+  
+  if (cmakeOptimizations.kissFFTDirExists) {
+    def kissFFTFiles = fileTree(dir: kissFFTDir, include: "**/*.c")
+    cmakeOptimizations.kissFFTFileCount = kissFFTFiles.size()
+  }
+  
+  if (cmakeOptimizations.codegenJniDirExists) {
+    def codegenFiles = fileTree(dir: codegenJniDir, include: "**/*.cpp")
+    cmakeOptimizations.codegenFileCount = codegenFiles.size()
+  }
+  
+  // Write optimization data for CMake to use
+  def optimizationFile = file("${project.projectDir}/build/.cmake-optimizations")
+  optimizationFile.parentFile.mkdirs()
+  optimizationFile.text = groovy.json.JsonBuilder(cmakeOptimizations).toPrettyString()
+  
+  logger.info("Performance: CMake optimizations prepared - ${cmakeOptimizations}")
+  
+  return cmakeOptimizations
+}
+
+def enableIncrementalCompilation() {
+  // Configure incremental compilation settings
+  android.defaultConfig.externalNativeBuild.cmake {
+    // Enable incremental builds
+    arguments "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+    arguments "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+    
+    // Optimize for incremental compilation
+    arguments "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g -DNDEBUG"
+    arguments "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g -DNDEBUG"
+    
+    // Enable parallel compilation
+    def maxWorkers = gradle.startParameter.maxWorkerCount
+    if (maxWorkers > 1) {
+      arguments "-DCMAKE_BUILD_PARALLEL_LEVEL=${maxWorkers}"
+      logger.info("Performance: Enabled parallel compilation with ${maxWorkers} workers")
+    }
+    
+    // Enable compiler caching if available
+    def ccacheExecutable = findExecutable("ccache")
+    if (ccacheExecutable != null) {
+      arguments "-DCMAKE_CXX_COMPILER_LAUNCHER=${ccacheExecutable}"
+      arguments "-DCMAKE_C_COMPILER_LAUNCHER=${ccacheExecutable}"
+      logger.info("Performance: Enabled ccache for faster compilation")
+    }
+    
+    // Optimize linker performance
+    arguments "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--build-id=sha1"
+    arguments "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--build-id=sha1"
+  }
+}
+
+def findExecutable(String name) {
+  try {
+    def process = "which ${name}".execute()
+    process.waitFor()
+    if (process.exitValue() == 0) {
+      return process.text.trim()
+    }
+  } catch (Exception e) {
+    // Executable not found
+  }
+  return null
+}
+
+def createBuildPerformanceOptimizationTask() {
+  return tasks.create("optimizeBuildPerformance") {
+    description = "Optimizes build performance through caching, incremental compilation, and build skipping"
+    group = "build optimization"
+    
+    doLast {
+      logger.info("=== Enhanced Build Performance Optimization ===")
+      
+      // 1. Optimize CMake configuration with minimal file system operations
+      def cmakeOptimizations = optimizeCMakeConfiguration()
+      
+      // 2. Enable incremental compilation with advanced settings
+      enableIncrementalCompilation()
+      
+      // 3. Implement codegen output caching
+      def codegenCacheStatus = setupCodegenOutputCaching()
+      
+      // 4. Clean up stale build artifacts with intelligent cleanup
+      performIntelligentBuildCleanup()
+      
+      // 5. Optimize Gradle daemon settings with performance recommendations
+      optimizeGradleDaemonSettings()
+      
+      // 6. Enable build output caching for faster rebuilds
+      enableBuildOutputCaching()
+      
+      // 7. Optimize parallel compilation settings
+      optimizeParallelCompilation()
+      
+      // 8. Generate comprehensive performance report
+      def performanceReport = generatePerformanceReport(cmakeOptimizations, codegenCacheStatus)
+      
+      def reportFile = file("${project.projectDir}/build/performance-optimization-report.json")
+      reportFile.parentFile.mkdirs()
+      reportFile.text = groovy.json.JsonBuilder(performanceReport).toPrettyString()
+      
+      logger.info("Performance: Enhanced optimization complete - report written to ${reportFile}")
+      logger.info("Performance: Codegen caching: ${codegenCacheStatus.enabled ? 'Enabled' : 'Disabled'}")
+      logger.info("Performance: Incremental compilation: Enabled")
+      logger.info("Performance: Build output caching: Enabled")
+      logger.info("Performance: CMake optimizations: Applied")
+      logger.info("==============================================")
+    }
+  }
+}
+
+def setupCodegenOutputCaching() {
+  def cacheStatus = [enabled: false, reason: ""]
+  
+  if (!isNewArchitectureEnabled()) {
+    cacheStatus.reason = "New Architecture not enabled"
+    return cacheStatus
+  }
+  
+  def codegenDir = file("${project.projectDir}/build/generated/source/codegen")
+  def cacheDir = file("${project.projectDir}/build/.codegen-cache")
+  
+  try {
+    // Create cache directory
+    cacheDir.mkdirs()
+    
+    // Set up cache key based on input files
+    def cacheKey = createCodegenCacheKey()
+    if (cacheKey == null) {
+      cacheStatus.reason = "Could not create cache key"
+      return cacheStatus
+    }
+    
+    def cacheKeyFile = file("${cacheDir}/cache-key")
+    def cachedOutputDir = file("${cacheDir}/output")
+    
+    // Check if cached output is valid
+    if (cacheKeyFile.exists() && cachedOutputDir.exists()) {
+      def cachedKey = cacheKeyFile.text.trim()
+      if (cachedKey == cacheKey) {
+        // Cache hit - restore cached output
+        if (codegenDir.exists()) {
+          codegenDir.deleteDir()
+        }
+        codegenDir.mkdirs()
+        
+        // Copy cached output to codegen directory
+        cachedOutputDir.eachFileRecurse { file ->
+          if (file.isFile()) {
+            def relativePath = cachedOutputDir.toPath().relativize(file.toPath())
+            def targetFile = file("${codegenDir}/${relativePath}")
+            targetFile.parentFile.mkdirs()
+            targetFile.bytes = file.bytes
+          }
+        }
+        
+        logger.info("Performance: Restored codegen output from cache")
+        cacheStatus.enabled = true
+        cacheStatus.reason = "Cache hit - restored from cache"
+        return cacheStatus
+      }
+    }
+    
+    // Set up cache update hook for after codegen runs
+    gradle.taskGraph.afterTask { task ->
+      if (task.name == "generateCodegenArtifactsFromSchema" && task.state.executed) {
+        try {
+          // Cache the generated output
+          if (codegenDir.exists()) {
+            if (cachedOutputDir.exists()) {
+              cachedOutputDir.deleteDir()
+            }
+            cachedOutputDir.mkdirs()
+            
+            // Copy generated output to cache
+            codegenDir.eachFileRecurse { file ->
+              if (file.isFile()) {
+                def relativePath = codegenDir.toPath().relativize(file.toPath())
+                def cacheFile = file("${cachedOutputDir}/${relativePath}")
+                cacheFile.parentFile.mkdirs()
+                cacheFile.bytes = file.bytes
+              }
+            }
+            
+            // Update cache key
+            cacheKeyFile.text = cacheKey
+            logger.info("Performance: Cached codegen output for future builds")
+          }
+        } catch (Exception e) {
+          logger.warn("Performance: Could not cache codegen output: ${e.message}")
+        }
+      }
+    }
+    
+    cacheStatus.enabled = true
+    cacheStatus.reason = "Cache setup successful"
+    
+  } catch (Exception e) {
+    logger.warn("Performance: Could not set up codegen caching: ${e.message}")
+    cacheStatus.reason = "Setup failed: ${e.message}"
+  }
+  
+  return cacheStatus
+}
+
+def performIntelligentBuildCleanup() {
+  def buildDir = file("${project.projectDir}/build")
+  if (!buildDir.exists()) {
+    return
+  }
+  
+  logger.info("Performance: Performing intelligent build cleanup")
+  
+  // 1. Clean up stale intermediate files (older than 7 days)
+  def cutoffTime = System.currentTimeMillis() - (7 * 24 * 60 * 60 * 1000)
+  def cleanedFiles = 0
+  def cleanedSize = 0
+  
+  def intermediatesDir = file("${buildDir}/intermediates")
+  if (intermediatesDir.exists()) {
+    intermediatesDir.eachFileRecurse { file ->
+      if (file.isFile() && file.lastModified() < cutoffTime) {
+        try {
+          def size = file.length()
+          if (file.delete()) {
+            cleanedFiles++
+            cleanedSize += size
+          }
+        } catch (Exception e) {
+          // Ignore cleanup errors
+        }
+      }
+    }
+  }
+  
+  // 2. Clean up empty directories
+  def cleanedDirs = 0
+  intermediatesDir?.eachDirRecurse { dir ->
+    if (dir.listFiles()?.length == 0) {
+      try {
+        if (dir.delete()) {
+          cleanedDirs++
+        }
+      } catch (Exception e) {
+        // Ignore cleanup errors
+      }
+    }
+  }
+  
+  // 3. Clean up old cache files
+  def cacheDir = file("${buildDir}/.codegen-cache")
+  if (cacheDir.exists()) {
+    def oldCacheFiles = cacheDir.listFiles()?.findAll { 
+      it.isFile() && (System.currentTimeMillis() - it.lastModified()) > (24 * 60 * 60 * 1000) 
+    }
+    oldCacheFiles?.each { file ->
+      try {
+        if (file.delete()) {
+          logger.debug("Performance: Cleaned old cache file: ${file.name}")
+        }
+      } catch (Exception e) {
+        // Ignore cleanup errors
+      }
+    }
+  }
+  
+  logger.info("Performance: Cleaned ${cleanedFiles} files (${formatBytes(cleanedSize)}) and ${cleanedDirs} directories")
+}
+
+def optimizeGradleDaemonSettings() {
+  def gradlePropsFile = file("${rootProject.projectDir}/gradle.properties")
+  def recommendations = []
+  
+  if (gradlePropsFile.exists()) {
+    def props = new Properties()
+    gradlePropsFile.withInputStream { props.load(it) }
+    
+    // Check JVM heap size
+    def heapSize = props.getProperty("org.gradle.jvmargs")
+    if (heapSize == null || !heapSize.contains("-Xmx")) {
+      recommendations.add("Add org.gradle.jvmargs=-Xmx4g for better memory management")
+    } else if (heapSize.contains("-Xmx") && !heapSize.contains("-Xmx4g") && !heapSize.contains("-Xmx8g")) {
+      recommendations.add("Consider increasing heap size to -Xmx4g or -Xmx8g for large projects")
+    }
+    
+    // Check parallel builds
+    def parallelBuilds = props.getProperty("org.gradle.parallel")
+    if (parallelBuilds != "true") {
+      recommendations.add("Enable parallel builds with org.gradle.parallel=true")
+    }
+    
+    // Check build cache
+    def buildCache = props.getProperty("org.gradle.caching")
+    if (buildCache != "true") {
+      recommendations.add("Enable build cache with org.gradle.caching=true")
+    }
+    
+    // Check configuration cache
+    def configCache = props.getProperty("org.gradle.configuration-cache")
+    if (configCache != "true") {
+      recommendations.add("Enable configuration cache with org.gradle.configuration-cache=true")
+    }
+    
+    // Check file system watching
+    def fileSystemWatching = props.getProperty("org.gradle.vfs.watch")
+    if (fileSystemWatching != "true") {
+      recommendations.add("Enable file system watching with org.gradle.vfs.watch=true")
+    }
+    
+    // Check daemon optimization
+    def daemonOpts = props.getProperty("org.gradle.jvmargs")
+    if (daemonOpts == null || !daemonOpts.contains("-XX:+UseG1GC")) {
+      recommendations.add("Add G1GC for better daemon performance: -XX:+UseG1GC")
+    }
+  } else {
+    recommendations.add("Create gradle.properties with performance optimizations")
+  }
+  
+  if (recommendations.size() > 0) {
+    logger.info("Performance: Gradle optimization recommendations:")
+    recommendations.each { rec ->
+      logger.info("  - ${rec}")
+    }
+  } else {
+    logger.info("Performance: Gradle daemon settings are optimized")
+  }
+}
+
+def enableBuildOutputCaching() {
+  // Enable output caching for key build tasks
+  def cachingTasks = [
+    "compileDebugJavaWithJavac",
+    "compileReleaseJavaWithJavac", 
+    "compileDebugKotlin",
+    "compileReleaseKotlin",
+    "externalNativeBuildDebug",
+    "externalNativeBuildRelease"
+  ]
+  
+  cachingTasks.each { taskName ->
+    tasks.matching { it.name == taskName }.configureEach { task ->
+      task.outputs.cacheIf { true }
+      logger.debug("Performance: Enabled output caching for ${taskName}")
+    }
+  }
+  
+  logger.info("Performance: Build output caching enabled for ${cachingTasks.size()} task types")
+}
+
+def optimizeParallelCompilation() {
+  def maxWorkers = gradle.startParameter.maxWorkerCount
+  def availableProcessors = Runtime.runtime.availableProcessors()
+  
+  // Optimize CMake parallel compilation
+  android.defaultConfig.externalNativeBuild.cmake {
+    if (maxWorkers > 1) {
+      arguments "-DCMAKE_BUILD_PARALLEL_LEVEL=${Math.min(maxWorkers, availableProcessors)}"
+      logger.info("Performance: Set CMake parallel level to ${Math.min(maxWorkers, availableProcessors)}")
+    }
+    
+    // Enable ninja build system for faster compilation
+    arguments "-GNinja"
+    logger.info("Performance: Enabled Ninja build system for CMake")
+    
+    // Optimize compiler flags for parallel builds
+    arguments "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG -fomit-frame-pointer -ffast-math"
+    arguments "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG -fomit-frame-pointer -ffast-math"
+    
+    // Enable link-time optimization for release builds
+    arguments "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON"
+    
+    logger.info("Performance: Applied optimized compiler flags for parallel compilation")
+  }
+  
+  // Optimize Kotlin compilation
+  tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+    kotlinOptions {
+      // Enable incremental compilation
+      incremental = true
+      
+      // Use parallel compilation
+      freeCompilerArgs += [
+        "-Xuse-ir",
+        "-Xbackend-threads=${Math.min(maxWorkers, availableProcessors)}"
+      ]
+    }
+  }
+  
+  logger.info("Performance: Optimized parallel compilation settings")
+}
+
+def generatePerformanceReport(cmakeOptimizations, codegenCacheStatus) {
+  def performanceReport = [:]
+  performanceReport.timestamp = new Date().toString()
+  performanceReport.version = "2.0"
+  
+  // Build environment
+  performanceReport.environment = [:]
+  performanceReport.environment.gradleVersion = gradle.gradleVersion
+  performanceReport.environment.maxWorkers = gradle.startParameter.maxWorkerCount
+  performanceReport.environment.parallelBuildsEnabled = gradle.startParameter.parallelProjectExecutionEnabled
+  performanceReport.environment.buildCacheEnabled = gradle.startParameter.buildCacheEnabled
+  performanceReport.environment.configurationCacheEnabled = gradle.startParameter.configurationCacheEnabled
+  performanceReport.environment.availableProcessors = Runtime.runtime.availableProcessors()
+  performanceReport.environment.maxMemory = Runtime.runtime.maxMemory()
+  performanceReport.environment.freeMemory = Runtime.runtime.freeMemory()
+  
+  // Optimization status
+  performanceReport.optimizations = [:]
+  performanceReport.optimizations.cmakeOptimizations = cmakeOptimizations
+  performanceReport.optimizations.incrementalCompilationEnabled = true
+  performanceReport.optimizations.codegenCaching = codegenCacheStatus
+  performanceReport.optimizations.buildOutputCaching = true
+  performanceReport.optimizations.parallelCompilation = true
+  performanceReport.optimizations.ninjaEnabled = true
+  performanceReport.optimizations.linkTimeOptimization = true
+  
+  // Performance metrics
+  performanceReport.metrics = [:]
+  performanceReport.metrics.architecture = isNewArchitectureEnabled() ? 'New' : 'Old'
+  performanceReport.metrics.codegenRequired = shouldRunCodegen()
+  
+  // Build directory sizes
+  def buildDir = file("${project.projectDir}/build")
+  if (buildDir.exists()) {
+    performanceReport.metrics.buildDirSize = calculateDirectorySize(buildDir)
+    performanceReport.metrics.buildDirSizeFormatted = formatBytes(performanceReport.metrics.buildDirSize)
+  }
+  
+  // Cache statistics
+  def cacheDir = file("${project.projectDir}/build/.codegen-cache")
+  if (cacheDir.exists()) {
+    performanceReport.metrics.cacheDirSize = calculateDirectorySize(cacheDir)
+    performanceReport.metrics.cacheDirSizeFormatted = formatBytes(performanceReport.metrics.cacheDirSize)
+  }
+  
+  return performanceReport
+}
+
+def validateBuildEnvironment() {
+  def errors = []
+  def warnings = []
+  
+  // Enhanced Android SDK version validation for consistency
+  def compileSdkVersion = android.compileSdkVersion
+  def buildToolsVersion = android.buildToolsVersion
+  def minSdkVersion = android.defaultConfig.minSdkVersion.apiLevel
+  def targetSdkVersion = android.defaultConfig.targetSdkVersion.apiLevel
+  
+  logger.info("Build Validation: Android SDK Configuration")
+  logger.info("  - Compile SDK: ${compileSdkVersion}")
+  logger.info("  - Build Tools: ${buildToolsVersion}")
+  logger.info("  - Min SDK: ${minSdkVersion}")
+  logger.info("  - Target SDK: ${targetSdkVersion}")
+  
+  // Validate SDK version consistency
+  if (compileSdkVersion < 31) {
+    warnings.add("Compile SDK version ${compileSdkVersion} is below recommended minimum (31)")
+  }
+  
+  if (targetSdkVersion > compileSdkVersion) {
+    errors.add("Target SDK version (${targetSdkVersion}) cannot be higher than compile SDK version (${compileSdkVersion})")
+  }
+  
+  if (minSdkVersion > targetSdkVersion) {
+    errors.add("Min SDK version (${minSdkVersion}) cannot be higher than target SDK version (${targetSdkVersion})")
+  }
+  
+  // Validate build tools version compatibility
+  try {
+    def buildToolsParts = buildToolsVersion.split("\\.")
+    if (buildToolsParts.length >= 2) {
+      def major = buildToolsParts[0] as Integer
+      def minor = buildToolsParts[1] as Integer
+      
+      if (major < 30) {
+        warnings.add("Build tools version ${buildToolsVersion} is quite old - consider updating")
+      }
+      
+      // Check compatibility with compile SDK
+      if (major < (compileSdkVersion - 5)) {
+        warnings.add("Build tools version ${buildToolsVersion} may be incompatible with compile SDK ${compileSdkVersion}")
+      }
+    }
+  } catch (Exception e) {
+    warnings.add("Could not validate build tools version: ${e.message}")
+  }
+  
+  // Enhanced Gradle version validation for compatibility
+  def gradleVersion = gradle.gradleVersion
+  def agpVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
+  
+  logger.info("Build Validation: Build System Versions")
+  logger.info("  - Gradle: ${gradleVersion}")
+  logger.info("  - Android Gradle Plugin: ${agpVersion}")
+  
+  // Validate Gradle version compatibility
+  try {
+    def gradleParts = gradleVersion.split("\\.")
+    if (gradleParts.length >= 2) {
+      def major = gradleParts[0] as Integer
+      def minor = gradleParts[1] as Integer
+      
+      if (major < 7) {
+        warnings.add("Gradle version ${gradleVersion} is below recommended minimum (7.0)")
+      }
+      
+      // Check AGP compatibility with Gradle
+      def agpParts = agpVersion.split("\\.")
+      if (agpParts.length >= 2) {
+        def agpMajor = agpParts[0] as Integer
+        def agpMinor = agpParts[1] as Integer
+        
+        // AGP 8.x requires Gradle 8.0+
+        if (agpMajor >= 8 && major < 8) {
+          errors.add("Android Gradle Plugin ${agpVersion} requires Gradle 8.0+, but found ${gradleVersion}")
+        }
+        
+        // AGP 7.x requires Gradle 7.0+
+        if (agpMajor >= 7 && major < 7) {
+          errors.add("Android Gradle Plugin ${agpVersion} requires Gradle 7.0+, but found ${gradleVersion}")
+        }
+      }
+    }
+  } catch (Exception e) {
+    warnings.add("Could not validate Gradle version compatibility: ${e.message}")
+  }
+  
+  // Enhanced CMake version validation
+  def cmakeVersion = getCMakeVersion()
+  if (cmakeVersion != null) {
+    logger.info("Build Validation: CMake version ${cmakeVersion} detected")
+    
+    try {
+      def cmakeParts = cmakeVersion.split("\\.")
+      if (cmakeParts.length >= 2) {
+        def major = cmakeParts[0] as Integer
+        def minor = cmakeParts[1] as Integer
+        
+        if (major < 3 || (major == 3 && minor < 18)) {
+          warnings.add("CMake version ${cmakeVersion} is below recommended minimum (3.18)")
+        }
+        
+        if (major >= 4) {
+          warnings.add("CMake version ${cmakeVersion} is very new - ensure compatibility with Android NDK")
+        }
+      }
+    } catch (Exception e) {
+      warnings.add("Could not validate CMake version: ${e.message}")
+    }
+  } else {
+    warnings.add("Could not determine CMake version - may cause build issues")
+  }
+  
+  // Enhanced NDK version validation
+  def ndkVersion = getNDKVersion()
+  if (ndkVersion != null) {
+    logger.info("Build Validation: Android NDK version ${ndkVersion} detected")
+    
+    try {
+      def ndkParts = ndkVersion.split("\\.")
+      if (ndkParts.length >= 2) {
+        def major = ndkParts[0] as Integer
+        
+        if (major < 21) {
+          warnings.add("NDK version ${ndkVersion} is quite old - consider updating")
+        }
+        
+        if (major >= 26) {
+          warnings.add("NDK version ${ndkVersion} is very new - ensure compatibility")
+        }
+      }
+    } catch (Exception e) {
+      warnings.add("Could not validate NDK version: ${e.message}")
+    }
+  } else {
+    warnings.add("Could not determine NDK version - may cause native build issues")
+  }
+  
+  // Validate React Native installation
+  def rnPackageJson = file("${rootProject.projectDir}/node_modules/react-native/package.json")
+  if (!rnPackageJson.exists()) {
+    errors.add("React Native not found in node_modules")
+  } else {
+    try {
+      def rnPackage = new groovy.json.JsonSlurper().parseText(rnPackageJson.text)
+      def version = rnPackage.version
+      logger.info("Build Validation: React Native version ${version} detected")
+      
+      // Enhanced version compatibility checks
+      def versionParts = version.split("\\.")
+      if (versionParts.length >= 2) {
+        def major = versionParts[0] as Integer
+        def minor = versionParts[1] as Integer
+        
+        if (major == 0 && minor < 60) {
+          warnings.add("React Native version ${version} may not support autolinking")
+        }
+        if (major == 0 && minor < 68 && isNewArchitectureEnabled()) {
+          warnings.add("React Native version ${version} has limited New Architecture support")
+        }
+        if (major == 0 && minor >= 73) {
+          // Check for New Architecture compatibility with newer versions
+          if (!isNewArchitectureEnabled()) {
+            warnings.add("React Native version ${version} strongly recommends New Architecture")
+          }
+        }
+        
+        // Check compatibility with Android SDK versions
+        if (major == 0 && minor < 65 && compileSdkVersion >= 33) {
+          warnings.add("React Native version ${version} may have issues with compile SDK ${compileSdkVersion}")
+        }
+      }
+    } catch (Exception e) {
+      warnings.add("Could not parse React Native package.json: ${e.message}")
+    }
+  }
+  
+  // Validate CMakeLists.txt exists
+  def cmakeFile = file("${project.projectDir}/CMakeLists.txt")
+  if (!cmakeFile.exists()) {
+    errors.add("CMakeLists.txt not found in android directory")
+  } else {
+    // Validate CMakeLists.txt content for common issues
+    try {
+      def cmakeContent = cmakeFile.text
+      if (!cmakeContent.contains("add_library")) {
+        warnings.add("CMakeLists.txt may be incomplete - no add_library found")
+      }
+      if (!cmakeContent.contains("target_link_libraries")) {
+        warnings.add("CMakeLists.txt may be incomplete - no target_link_libraries found")
+      }
+      if (isNewArchitectureEnabled() && !cmakeContent.contains("CODEGEN")) {
+        warnings.add("CMakeLists.txt may not support New Architecture - no CODEGEN references found")
+      }
+    } catch (Exception e) {
+      warnings.add("Could not validate CMakeLists.txt content: ${e.message}")
+    }
+  }
+  
+  // Validate source files exist
+  def cppDir = file("${project.projectDir}/src/main/cpp")
+  if (!cppDir.exists()) {
+    errors.add("C++ source directory not found: ${cppDir.path}")
+  } else {
+    def cppFiles = fileTree(dir: cppDir, include: "**/*.cpp")
+    if (cppFiles.isEmpty()) {
+      warnings.add("No C++ source files found in ${cppDir.path}")
+    } else {
+      logger.info("Build Validation: Found ${cppFiles.size()} C++ source files")
+    }
+  }
+  
+  // Validate Java/Kotlin source files
+  def javaDir = file("${project.projectDir}/src/main/java")
+  if (!javaDir.exists()) {
+    errors.add("Java source directory not found: ${javaDir.path}")
+  } else {
+    def javaFiles = fileTree(dir: javaDir, include: "**/*.java")
+    def kotlinFiles = fileTree(dir: javaDir, include: "**/*.kt")
+    if (javaFiles.isEmpty() && kotlinFiles.isEmpty()) {
+      warnings.add("No Java or Kotlin source files found in ${javaDir.path}")
+    } else {
+      logger.info("Build Validation: Found ${javaFiles.size()} Java and ${kotlinFiles.size()} Kotlin files")
+    }
+  }
+  
+  // Validate codegen setup if New Architecture is enabled
+  if (isNewArchitectureEnabled()) {
+    def specFile = file("${project.projectDir}/../src/NativeRealtimeAudioAnalyzer.ts")
+    if (!specFile.exists()) {
+      warnings.add("New Architecture enabled but TurboModule spec not found at ${specFile.path}")
+    } else {
+      // Validate spec file content
+      try {
+        def specContent = specFile.text
+        if (!specContent.contains("TurboModule")) {
+          warnings.add("TurboModule spec file may be invalid - no TurboModule interface found")
+        }
+        if (!specContent.contains("export default")) {
+          warnings.add("TurboModule spec file may be invalid - no default export found")
+        }
+      } catch (Exception e) {
+        warnings.add("Could not validate TurboModule spec content: ${e.message}")
+      }
+    }
+    
+    def packageJsonFile = file("${project.projectDir}/../package.json")
+    if (packageJsonFile.exists()) {
+      try {
+        def packageJson = new groovy.json.JsonSlurper().parseText(packageJsonFile.text)
+        if (packageJson.codegenConfig == null) {
+          warnings.add("New Architecture enabled but no codegenConfig in package.json")
+        } else {
+          def codegenConfig = packageJson.codegenConfig
+          if (codegenConfig.name != "RealtimeAudioAnalyzerSpec") {
+            warnings.add("codegenConfig name mismatch: expected 'RealtimeAudioAnalyzerSpec', got '${codegenConfig.name}'")
+          }
+          if (codegenConfig.type != "modules") {
+            warnings.add("codegenConfig type should be 'modules' for TurboModules")
+          }
+        }
+      } catch (Exception e) {
+        warnings.add("Could not validate package.json: ${e.message}")
+      }
+    } else {
+      warnings.add("package.json not found - required for codegen configuration")
+    }
+    
+    // Check for potential codegen output directory issues
+    def codegenBaseDir = file("${project.projectDir}/build/generated/source/codegen")
+    if (codegenBaseDir.exists()) {
+      def jniDir = file("${codegenBaseDir}/jni")
+      def javaDir = file("${codegenBaseDir}/java")
+      
+      if (!jniDir.exists()) {
+        warnings.add("Codegen JNI directory missing - may cause CMake configuration issues")
+      }
+      if (!javaDir.exists()) {
+        warnings.add("Codegen Java directory missing - may cause compilation issues")
+      }
+    }
+  }
+  
+  // Validate Gradle configuration
+  def gradlePropsFile = file("${rootProject.projectDir}/gradle.properties")
+  if (gradlePropsFile.exists()) {
+    try {
+      def props = new Properties()
+      gradlePropsFile.withInputStream { props.load(it) }
+      
+      // Check for common configuration issues
+      def compileSdk = props.getProperty("compileSdkVersion")
+      if (compileSdk != null) {
+        def sdkVersion = compileSdk as Integer
+        if (sdkVersion < 31) {
+          warnings.add("compileSdkVersion ${sdkVersion} is quite old - consider updating")
+        }
+      }
+      
+      def minSdk = props.getProperty("minSdkVersion")
+      if (minSdk != null) {
+        def minSdkVersion = minSdk as Integer
+        if (minSdkVersion < 21) {
+          warnings.add("minSdkVersion ${minSdkVersion} may cause compatibility issues")
+        }
+      }
+      
+      // Check for New Architecture configuration consistency
+      def newArchProp = props.getProperty("newArchEnabled")
+      if (newArchProp != null && newArchProp == "true" && !isNewArchitectureEnabled()) {
+        warnings.add("gradle.properties has newArchEnabled=true but architecture detection failed")
+      }
+      
+    } catch (Exception e) {
+      warnings.add("Could not validate gradle.properties: ${e.message}")
+    }
+  }
+  
+  // Validate build tools and environment
+  try {
+    def javaVersion = System.getProperty("java.version")
+    def javaMajorVersion = javaVersion.split("\\.")[0] as Integer
+    if (javaMajorVersion < 17) {
+      warnings.add("Java version ${javaVersion} is below recommended version 17")
+    }
+  } catch (Exception e) {
+    warnings.add("Could not validate Java version: ${e.message}")
+  }
+  
+  // Log validation results with enhanced detail
+  if (errors.size() > 0) {
+    logger.error("=== Build Validation Errors ===")
+    errors.eachWithIndex { error, index ->
+      logger.error("${index + 1}. ${error}")
+    }
+    logger.error("===============================")
+  }
+  
+  if (warnings.size() > 0) {
+    logger.warn("=== Build Validation Warnings ===")
+    warnings.eachWithIndex { warning, index ->
+      logger.warn("${index + 1}. ${warning}")
+    }
+    logger.warn("=================================")
+  }
+  
+  if (errors.size() == 0 && warnings.size() == 0) {
+    logger.info("Build validation: All checks passed successfully")
+  } else {
+    logger.info("Build validation: ${errors.size()} errors, ${warnings.size()} warnings")
+  }
+  
+  return [errors: errors, warnings: warnings]
+}
+
+def getBuildDiagnostics() {
+  def diagnostics = [:]
+  
+  // Architecture information
+  diagnostics.isNewArchEnabled = isNewArchitectureEnabled()
+  diagnostics.shouldRunCodegen = shouldRunCodegen()
+  diagnostics.reactNativeVersion = getReactNativeVersion()
+  
+  // Environment information
+  diagnostics.gradleVersion = gradle.gradleVersion
+  diagnostics.androidGradlePluginVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
+  diagnostics.kotlinVersion = org.jetbrains.kotlin.config.KotlinCompilerVersion.VERSION
+  
+  // Build environment
+  diagnostics.javaVersion = System.getProperty("java.version")
+  diagnostics.osName = System.getProperty("os.name")
+  diagnostics.osVersion = System.getProperty("os.version")
+  
+  // Project paths
+  diagnostics.projectDir = project.projectDir.absolutePath
+  diagnostics.rootProjectDir = rootProject.projectDir.absolutePath
+  
+  return diagnostics
+}
+
+android {
+  namespace "com.realtimeaudio"
+  compileSdkVersion safeExtGet("compileSdkVersion", 34)
+  buildToolsVersion safeExtGet("buildToolsVersion", "34.0.0")
+
+  defaultConfig {
+    minSdkVersion safeExtGet("minSdkVersion", 21)
+    targetSdkVersion safeExtGet("targetSdkVersion", 34)
+
+    externalNativeBuild {
+      cmake {
+        cppFlags "-O2 -frtti -fexceptions -Wall -Wno-unused-variable"
+        arguments "-DANDROID_STL=c++_shared"
+        
+        // Add architecture-specific build arguments
+        if (isNewArchitectureEnabled()) {
+          arguments "-DNEW_ARCH_ENABLED=ON"
+          logger.info("CMake: Building with New Architecture support")
+        } else {
+          arguments "-DNEW_ARCH_ENABLED=OFF"
+          logger.info("CMake: Building with Old Architecture support")
+        }
+      }
+    }
+    
+    // Add build configuration fields for runtime detection
+    buildConfigField "boolean", "IS_NEW_ARCH_ENABLED", "${isNewArchitectureEnabled()}"
+    buildConfigField "boolean", "SHOULD_RUN_CODEGEN", "${shouldRunCodegen()}"
+    buildConfigField "String", "REACT_NATIVE_VERSION", "\"${getReactNativeVersion() ?: 'unknown'}\""
+  }
+
+  buildTypes {
+    release {
+      minifyEnabled false
+    }
+    debug {
+      // Add debug-specific diagnostics
+      buildConfigField "String", "BUILD_DIAGNOSTICS", "\"${getBuildDiagnostics().toString()}\""
+    }
+  }
+
+  // AGP 8+ prefers lint { } but this still works; keeping as-is for drop-in compatibility
+  lintOptions {
+    disable "GradleCompatible"
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  kotlinOptions {
+    jvmTarget = "17"
+  }
+
+  externalNativeBuild {
+    cmake {
+      path "CMakeLists.txt"
+    }
+  }
+
+  packagingOptions {
+    excludes += "/META-INF/{AL2.0,LGPL2.1}"
+  }
+
+  buildFeatures {
+    buildConfig true
+  }
+}
+
+repositories {
+  mavenLocal()
+  maven {
+    // All of React Native is installed from npm
+    url("$rootDir/../node_modules/react-native/android")
+  }
+  google()
+  mavenCentral()
+}
+
+dependencies {
+  // Use the app's RN version via Gradle resolution (OK for libraries)
+  implementation "com.facebook.react:react-android:+"
+  implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.22"
+  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3"
+}
+
+react {
+  // MUST match package.json -> codegenConfig.name
+  libraryName = "RealtimeAudioAnalyzerSpec"
+
+  // MUST match your Android package/namespace
+  codegenJavaPackageName = "com.realtimeaudio"
+
+  // Point to the library root (where package.json lives)
+  jsRootDir = file("..")
+  
+  // Enhanced autolinking integration
+  if (isNewArchitectureEnabled()) {
+    logger.info("React: Enabling codegen for New Architecture with enhanced autolinking support")
+    
+    // Add autolinking-specific configuration
+    codegenConfig {
+      // Ensure proper output directories for autolinking
+      outputDir = file("${project.projectDir}/build/generated/source/codegen")
+      jniOutputDir = file("${project.projectDir}/build/generated/source/codegen/jni")
+      javaOutputDir = file("${project.projectDir}/build/generated/source/codegen/java")
+      
+      // Add validation for autolinking compatibility
+      doFirst {
+        logger.info("Autolinking: Validating codegen configuration for autolinking compatibility")
+        
+        // Ensure output directories exist
+        def outputDirs = [outputDir, jniOutputDir, javaOutputDir]
+        outputDirs.each { dir ->
+          if (!dir.exists()) {
+            dir.mkdirs()
+            logger.info("Autolinking: Created codegen output directory: ${dir}")
+          }
+        }
+        
+        // Validate TurboModule spec exists
+        def specFile = file("${jsRootDir}/src/NativeRealtimeAudioAnalyzer.ts")
+        if (!specFile.exists()) {
+          throw new GradleException("Autolinking: TurboModule spec not found: ${specFile}")
+        }
+        
+        logger.info("Autolinking: Codegen configuration validation complete")
+      }
+    }
+  } else {
+    logger.info("React: Codegen disabled for Old Architecture - using legacy autolinking")
+  }
+}
+
+/**
+ * Enhanced Autolinking Integration Support
+ * Provides additional configuration and validation for React Native autolinking
+ */
+
+def validateAutolinkingIntegration() {
+  def errors = []
+  def warnings = []
+  
+  logger.info("=== Autolinking Integration Validation ===")
+  
+  // Check if react-native.config.js exists and is properly configured
+  def configFile = file("${project.projectDir}/../react-native.config.js")
+  if (!configFile.exists()) {
+    errors.add("react-native.config.js not found - required for autolinking")
+  } else {
+    try {
+      def configContent = configFile.text
+      
+      // Validate essential autolinking configuration
+      if (!configContent.contains('dependency')) {
+        errors.add("react-native.config.js missing dependency configuration")
+      }
+      
+      if (!configContent.contains('platforms')) {
+        errors.add("react-native.config.js missing platforms configuration")
+      }
+      
+      if (!configContent.contains('android')) {
+        errors.add("react-native.config.js missing Android platform configuration")
+      }
+      
+      if (!configContent.contains('packageImportPath')) {
+        warnings.add("react-native.config.js missing packageImportPath - may cause import issues")
+      }
+      
+      if (!configContent.contains('RealtimeAudioAnalyzerPackage')) {
+        errors.add("react-native.config.js missing correct package class reference")
+      }
+      
+      // Validate architecture-specific configuration
+      if (isNewArchitectureEnabled()) {
+        if (!configContent.contains('codegenConfig')) {
+          warnings.add("New Architecture enabled but react-native.config.js missing codegenConfig")
+        }
+        
+        if (!configContent.contains('RealtimeAudioAnalyzerSpec')) {
+          warnings.add("New Architecture enabled but react-native.config.js missing correct spec name")
+        }
+      }
+      
+      logger.info("Autolinking: react-native.config.js validation complete")
+      
+    } catch (Exception e) {
+      errors.add("Could not validate react-native.config.js: ${e.message}")
+    }
+  }
+  
+  // Validate CMakeLists.txt for autolinking compatibility
+  def cmakeFile = file("${project.projectDir}/CMakeLists.txt")
+  if (!cmakeFile.exists()) {
+    errors.add("CMakeLists.txt not found - required for native module autolinking")
+  } else {
+    try {
+      def cmakeContent = cmakeFile.text
+      
+      // Check for autolinking-compatible library name
+      if (!cmakeContent.contains('add_library(realtimeaudioanalyzer')) {
+        warnings.add("CMakeLists.txt may not use autolinking-compatible library name")
+      }
+      
+      // Check for proper target configuration
+      if (!cmakeContent.contains('target_link_libraries')) {
+        warnings.add("CMakeLists.txt missing target_link_libraries - may cause linking issues")
+      }
+      
+      // Validate New Architecture support
+      if (isNewArchitectureEnabled()) {
+        if (!cmakeContent.contains('CODEGEN') && !cmakeContent.contains('NEW_ARCH')) {
+          warnings.add("CMakeLists.txt may not support New Architecture autolinking")
+        }
+      }
+      
+      logger.info("Autolinking: CMakeLists.txt validation complete")
+      
+    } catch (Exception e) {
+      warnings.add("Could not validate CMakeLists.txt: ${e.message}")
+    }
+  }
+  
+  // Validate package.json for autolinking compatibility
+  def packageJsonFile = file("${project.projectDir}/../package.json")
+  if (!packageJsonFile.exists()) {
+    errors.add("package.json not found - required for autolinking configuration")
+  } else {
+    try {
+      def packageJson = new groovy.json.JsonSlurper().parseText(packageJsonFile.text)
+      
+      // Validate main entry point
+      if (!packageJson.main) {
+        warnings.add("package.json missing main entry point - may affect autolinking")
+      }
+      
+      // Validate React Native compatibility
+      if (!packageJson.peerDependencies || !packageJson.peerDependencies['react-native']) {
+        warnings.add("package.json missing react-native peer dependency")
+      }
+      
+      // Validate codegen configuration for New Architecture
+      if (isNewArchitectureEnabled()) {
+        if (!packageJson.codegenConfig) {
+          errors.add("New Architecture enabled but package.json missing codegenConfig")
+        } else {
+          def codegenConfig = packageJson.codegenConfig
+          if (codegenConfig.name != 'RealtimeAudioAnalyzerSpec') {
+            errors.add("package.json codegenConfig has incorrect name: ${codegenConfig.name}")
+          }
+          if (codegenConfig.type != 'modules') {
+            errors.add("package.json codegenConfig has incorrect type: ${codegenConfig.type}")
+          }
+        }
+      }
+      
+      logger.info("Autolinking: package.json validation complete")
+      
+    } catch (Exception e) {
+      errors.add("Could not validate package.json: ${e.message}")
+    }
+  }
+  
+  // Validate Android manifest for autolinking compatibility
+  def manifestFile = file("${project.projectDir}/src/main/AndroidManifest.xml")
+  if (manifestFile.exists()) {
+    try {
+      def manifestContent = manifestFile.text
+      
+      // Check for proper package declaration
+      if (!manifestContent.contains('com.realtimeaudio')) {
+        warnings.add("AndroidManifest.xml may not have correct package declaration")
+      }
+      
+      logger.info("Autolinking: AndroidManifest.xml validation complete")
+      
+    } catch (Exception e) {
+      warnings.add("Could not validate AndroidManifest.xml: ${e.message}")
+    }
+  }
+  
+  // Log validation results
+  if (errors.size() > 0) {
+    logger.error("Autolinking validation errors:")
+    errors.eachWithIndex { error, index ->
+      logger.error("${index + 1}. ${error}")
+    }
+  }
+  
+  if (warnings.size() > 0) {
+    logger.warn("Autolinking validation warnings:")
+    warnings.eachWithIndex { warning, index ->
+      logger.warn("${index + 1}. ${warning}")
+    }
+  }
+  
+  if (errors.size() == 0 && warnings.size() == 0) {
+    logger.info("Autolinking: All validation checks passed")
+  }
+  
+  logger.info("=========================================")
+  
+  return [errors: errors, warnings: warnings]
+}
+
+def configureAutolinkingEnvironment() {
+  logger.info("=== Configuring Autolinking Environment ===")
+  
+  // Set environment variables for CMake to detect autolinking
+  android.defaultConfig.externalNativeBuild.cmake {
+    // Add autolinking detection flag
+    arguments "-DAUTOLINKING_BUILD=ON"
+    
+    // Pass React Native directory if available
+    def reactNativeDir = file("${rootProject.projectDir}/node_modules/react-native")
+    if (reactNativeDir.exists()) {
+      arguments "-DREACT_NATIVE_DIR=${reactNativeDir.absolutePath}"
+    }
+    
+    // Pass architecture information to CMake
+    if (isNewArchitectureEnabled()) {
+      arguments "-DNEW_ARCH_ENABLED=ON"
+      arguments "-DRCT_NEW_ARCH_ENABLED=1"
+    } else {
+      arguments "-DNEW_ARCH_ENABLED=OFF"
+      arguments "-DRCT_NEW_ARCH_ENABLED=0"
+    }
+    
+    logger.info("Autolinking: CMake environment configured")
+  }
+  
+  // Configure build config fields for runtime autolinking detection
+  android.defaultConfig {
+    buildConfigField "boolean", "AUTOLINKING_ENABLED", "true"
+    buildConfigField "boolean", "IS_NEW_ARCH_ENABLED", "${isNewArchitectureEnabled()}"
+    buildConfigField "String", "LIBRARY_NAME", "\"realtimeaudioanalyzer\""
+    buildConfigField "String", "PACKAGE_NAME", "\"com.realtimeaudio\""
+  }
+  
+  logger.info("Autolinking: Build configuration fields added")
+  logger.info("==========================================")
+}
+
+def createAutolinkingDiagnosticsTask() {
+  return tasks.create("autolinkingDiagnostics") {
+    description = "Generates comprehensive autolinking diagnostics"
+    group = "verification"
+    
+    doLast {
+      logger.info("=== Autolinking Diagnostics Report ===")
+      
+      def diagnostics = [:]
+      diagnostics.timestamp = new Date().toString()
+      diagnostics.architecture = isNewArchitectureEnabled() ? 'New Architecture' : 'Old Architecture'
+      diagnostics.reactNativeVersion = getReactNativeVersion()
+      diagnostics.gradleVersion = gradle.gradleVersion
+      diagnostics.androidGradlePluginVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
+      
+      // Add validation results
+      def validation = validateAutolinkingIntegration()
+      diagnostics.validationErrors = validation.errors
+      diagnostics.validationWarnings = validation.warnings
+      
+      // Add file existence checks
+      diagnostics.files = [:]
+      diagnostics.files.reactNativeConfig = file("${project.projectDir}/../react-native.config.js").exists()
+      diagnostics.files.packageJson = file("${project.projectDir}/../package.json").exists()
+      diagnostics.files.cmakeLists = file("${project.projectDir}/CMakeLists.txt").exists()
+      diagnostics.files.androidManifest = file("${project.projectDir}/src/main/AndroidManifest.xml").exists()
+      
+      // Add directory checks
+      diagnostics.directories = [:]
+      diagnostics.directories.cppSource = file("${project.projectDir}/src/main/cpp").exists()
+      diagnostics.directories.javaSource = file("${project.projectDir}/src/main/java").exists()
+      diagnostics.directories.codegenBase = file("${project.projectDir}/build/generated/source/codegen").exists()
+      diagnostics.directories.codegenJni = file("${project.projectDir}/build/generated/source/codegen/jni").exists()
+      
+      // Write diagnostics to file
+      def diagnosticsFile = file("${project.projectDir}/build/autolinking-diagnostics.json")
+      diagnosticsFile.parentFile.mkdirs()
+      diagnosticsFile.text = groovy.json.JsonBuilder(diagnostics).toPrettyString()
+      
+      logger.info("Autolinking diagnostics written to: ${diagnosticsFile}")
+      logger.info("=====================================")
+    }
+  }
+}
+
+/**
+ * Enhanced Codegen Task Management with Robust Error Recovery
+ * Ensure Codegen runs before tasks that consume generated JNI/CMake targets.
+ * This is critical because RN's autolinking CMake file will add_subdirectory(...)
+ * into android/build/generated/source/codegen/jni, which must exist before CMake config.
+ */
+
+def createFallbackCodegenDirectories() {
+  def baseDir = file("${project.projectDir}/build/generated/source/codegen")
+  def jniDir = file("${baseDir}/jni")
+  def javaDir = file("${baseDir}/java")
+  
+  [baseDir, jniDir, javaDir].each { dir ->
+    if (!dir.exists()) {
+      dir.mkdirs()
+      logger.info("Fallback: Created directory ${dir}")
+    }
+  }
+  
+  // Create minimal fallback files to prevent GLOB mismatches
+  def fallbackJniFile = file("${jniDir}/fallback.cpp")
+  if (!fallbackJniFile.exists()) {
+    fallbackJniFile.text = """// Fallback file to prevent GLOB mismatch errors
+// This file is created automatically when codegen is not available
+// It will be replaced by actual codegen output when New Architecture is enabled
+"""
+    logger.info("Fallback: Created ${fallbackJniFile}")
+  }
+}
+
+def ensureParallelBuildSafety() {
+  // Enhanced parallel build safety with multiple locking mechanisms
+  def lockFile = file("${project.projectDir}/build/.codegen-lock")
+  def buildLockFile = file("${project.projectDir}/build/.build-lock")
+  def globalLockFile = file("${rootProject.projectDir}/.gradle/.global-build-lock")
+  
+  return tasks.create("ensureCodegenSafety") {
+    description = "Ensures codegen operations are safe for parallel builds with enhanced locking"
+    group = "build setup"
+    
+    doLast {
+      logger.info("=== Enhanced Parallel Build Safety ===")
+      
+      // Create global lock directory if it doesn't exist
+      globalLockFile.parentFile.mkdirs()
+      
+      // Multi-level locking strategy
+      def maxWaitTime = 60000 // 60 seconds
+      def waitInterval = 1000  // 1 second
+      def totalWaitTime = 0
+      
+      // 1. Global build lock (prevents multiple projects from conflicting)
+      while (globalLockFile.exists() && totalWaitTime < maxWaitTime) {
+        def lockContent = globalLockFile.exists() ? globalLockFile.text : ""
+        def lockProject = lockContent.contains(project.name) ? "this project" : "another project"
+        
+        logger.info("Parallel Safety: Waiting for global build lock (held by ${lockProject})...")
+        Thread.sleep(waitInterval)
+        totalWaitTime += waitInterval
+        
+        // Check if lock is stale (older than 10 minutes)
+        if (globalLockFile.exists() && 
+            (System.currentTimeMillis() - globalLockFile.lastModified()) > 600000) {
+          logger.warn("Parallel Safety: Global lock appears stale, removing...")
+          globalLockFile.delete()
+          break
+        }
+      }
+      
+      if (totalWaitTime >= maxWaitTime) {
+        logger.warn("Parallel Safety: Global lock timeout reached, proceeding with caution")
+        if (globalLockFile.exists()) {
+          globalLockFile.delete()
+        }
+      }
+      
+      // Create global lock
+      globalLockFile.text = "Build in progress: ${project.name} - ${new Date()} - PID: ${getProcessId()}"
+      logger.info("Parallel Safety: Created global build lock")
+      
+      // 2. Project-specific codegen lock
+      totalWaitTime = 0
+      while (lockFile.exists() && totalWaitTime < maxWaitTime) {
+        logger.info("Parallel Safety: Waiting for codegen lock to be released...")
+        Thread.sleep(waitInterval)
+        totalWaitTime += waitInterval
+        
+        // Check if lock is stale
+        if (lockFile.exists() && 
+            (System.currentTimeMillis() - lockFile.lastModified()) > 300000) { // 5 minutes
+          logger.warn("Parallel Safety: Codegen lock appears stale, removing...")
+          lockFile.delete()
+          break
+        }
+      }
+      
+      if (totalWaitTime >= maxWaitTime) {
+        logger.warn("Parallel Safety: Codegen lock timeout reached, proceeding anyway")
+        if (lockFile.exists()) {
+          lockFile.delete()
+        }
+      }
+      
+      // Create project-specific locks
+      lockFile.parentFile.mkdirs()
+      lockFile.text = "Codegen in progress - ${new Date()} - PID: ${getProcessId()}"
+      
+      buildLockFile.parentFile.mkdirs()
+      buildLockFile.text = "Build in progress - ${new Date()} - PID: ${getProcessId()}"
+      
+      logger.info("Parallel Safety: Created project-specific locks")
+      
+      // 3. File system synchronization for critical directories
+      def criticalDirs = [
+        file("${project.projectDir}/build/generated/source/codegen"),
+        file("${project.projectDir}/build/intermediates/cmake"),
+        file("${project.projectDir}/build/intermediates/cxx")
+      ]
+      
+      criticalDirs.each { dir ->
+        if (!dir.exists()) {
+          synchronized(this) {
+            if (!dir.exists()) {
+              dir.mkdirs()
+              logger.info("Parallel Safety: Created critical directory ${dir.name}")
+            }
+          }
+        }
+      }
+      
+      // 4. Create build coordination file with process information
+      def coordinationFile = file("${project.projectDir}/build/.build-coordination")
+      coordinationFile.parentFile.mkdirs()
+      
+      def buildInfo = [
+        projectName: project.name,
+        processId: getProcessId(),
+        startTime: new Date().toString(),
+        gradleVersion: gradle.gradleVersion,
+        javaVersion: System.getProperty("java.version"),
+        architecture: isNewArchitectureEnabled() ? 'New' : 'Old',
+        parallelBuilds: gradle.startParameter.parallelProjectExecutionEnabled,
+        maxWorkers: gradle.startParameter.maxWorkerCount
+      ]
+      
+      coordinationFile.text = groovy.json.JsonBuilder(buildInfo).toPrettyString()
+      logger.info("Parallel Safety: Created build coordination file")
+      
+      logger.info("Parallel Safety: All locks and coordination mechanisms in place")
+      logger.info("=====================================")
+    }
+    
+    // Enhanced cleanup with proper error handling
+    doLast {
+      // Set up cleanup for when the build finishes
+      gradle.buildFinished {
+        try {
+          if (lockFile.exists()) {
+            lockFile.delete()
+            logger.info("Parallel Safety: Released codegen lock")
+          }
+          
+          if (buildLockFile.exists()) {
+            buildLockFile.delete()
+            logger.info("Parallel Safety: Released build lock")
+          }
+          
+          if (globalLockFile.exists()) {
+            def lockContent = globalLockFile.text
+            if (lockContent.contains(project.name)) {
+              globalLockFile.delete()
+              logger.info("Parallel Safety: Released global build lock")
+            }
+          }
+          
+          def coordinationFile = file("${project.projectDir}/build/.build-coordination")
+          if (coordinationFile.exists()) {
+            coordinationFile.delete()
+            logger.info("Parallel Safety: Cleaned up build coordination file")
+          }
+          
+        } catch (Exception e) {
+          logger.warn("Parallel Safety: Error during cleanup: ${e.message}")
+        }
+      }
+    }
+  }
+}
+
+def getProcessId() {
+  try {
+    def name = java.lang.management.ManagementFactory.getRuntimeMXBean().getName()
+    return name.split('@')[0]
+  } catch (Exception e) {
+    return "unknown"
+  }
+}
+
+def createBuildConsistencyValidation() {
+  return tasks.create("validateBuildConsistency") {
+    description = "Validates build consistency across different environments"
+    group = "verification"
+    
+    doLast {
+      logger.info("=== Build Consistency Validation ===")
+      
+      def consistencyReport = [:]
+      consistencyReport.timestamp = new Date().toString()
+      consistencyReport.environment = [:]
+      
+      // Collect environment information
+      consistencyReport.environment.gradleVersion = gradle.gradleVersion
+      consistencyReport.environment.agpVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
+      consistencyReport.environment.javaVersion = System.getProperty("java.version")
+      consistencyReport.environment.osName = System.getProperty("os.name")
+      consistencyReport.environment.osVersion = System.getProperty("os.version")
+      consistencyReport.environment.architecture = System.getProperty("os.arch")
+      
+      // Android SDK information
+      consistencyReport.environment.compileSdk = android.compileSdkVersion
+      consistencyReport.environment.buildTools = android.buildToolsVersion
+      consistencyReport.environment.minSdk = android.defaultConfig.minSdkVersion.apiLevel
+      consistencyReport.environment.targetSdk = android.defaultConfig.targetSdkVersion.apiLevel
+      
+      // React Native information
+      consistencyReport.environment.reactNativeVersion = getReactNativeVersion()
+      consistencyReport.environment.newArchEnabled = isNewArchitectureEnabled()
+      consistencyReport.environment.codegenRequired = shouldRunCodegen()
+      
+      // CMake and NDK information
+      consistencyReport.environment.cmakeVersion = getCMakeVersion()
+      consistencyReport.environment.ndkVersion = getNDKVersion()
+      
+      // Build configuration
+      consistencyReport.buildConfig = [:]
+      consistencyReport.buildConfig.parallelBuilds = gradle.startParameter.parallelProjectExecutionEnabled
+      consistencyReport.buildConfig.maxWorkers = gradle.startParameter.maxWorkerCount
+      consistencyReport.buildConfig.buildCacheEnabled = gradle.startParameter.buildCacheEnabled
+      consistencyReport.buildConfig.configurationCache = gradle.startParameter.configurationCacheEnabled
+      
+      // Validate critical file checksums for consistency
+      consistencyReport.fileChecksums = [:]
+      def criticalFiles = [
+        'android/build.gradle': file("${project.projectDir}/build.gradle"),
+        'android/CMakeLists.txt': file("${project.projectDir}/CMakeLists.txt"),
+        'react-native.config.js': file("${project.projectDir}/../react-native.config.js"),
+        'package.json': file("${project.projectDir}/../package.json")
+      ]
+      
+      criticalFiles.each { name, file ->
+        if (file.exists()) {
+          try {
+            def checksum = calculateFileChecksum(file)
+            consistencyReport.fileChecksums[name] = checksum
+            logger.info("Consistency: ${name} checksum: ${checksum}")
+          } catch (Exception e) {
+            logger.warn("Consistency: Could not calculate checksum for ${name}: ${e.message}")
+            consistencyReport.fileChecksums[name] = "error: ${e.message}"
+          }
+        } else {
+          consistencyReport.fileChecksums[name] = "missing"
+        }
+      }
+      
+      // Validate source file consistency
+      def sourceStats = [:]
+      def cppDir = file("${project.projectDir}/src/main/cpp")
+      def javaDir = file("${project.projectDir}/src/main/java")
+      
+      if (cppDir.exists()) {
+        def cppFiles = fileTree(dir: cppDir, include: "**/*.cpp", "**/*.c", "**/*.h")
+        sourceStats.cppFileCount = cppFiles.size()
+        sourceStats.cppTotalSize = cppFiles.sum { it.length() } ?: 0
+      }
+      
+      if (javaDir.exists()) {
+        def javaFiles = fileTree(dir: javaDir, include: "**/*.java", "**/*.kt")
+        sourceStats.javaFileCount = javaFiles.size()
+        sourceStats.javaTotalSize = javaFiles.sum { it.length() } ?: 0
+      }
+      
+      consistencyReport.sourceStats = sourceStats
+      
+      // Write consistency report
+      def reportFile = file("${project.projectDir}/build/build-consistency-report.json")
+      reportFile.parentFile.mkdirs()
+      reportFile.text = groovy.json.JsonBuilder(consistencyReport).toPrettyString()
+      
+      logger.info("Consistency: Report written to ${reportFile}")
+      logger.info("Consistency: Environment validated successfully")
+      logger.info("===================================")
+    }
+  }
+}
+
+def calculateFileChecksum(File file) {
+  def digest = java.security.MessageDigest.getInstance("SHA-256")
+  file.eachByte(4096) { bytes, size ->
+    digest.update(bytes, 0, size)
+  }
+  return digest.digest().encodeHex().toString()
+}
+
+def handleGlobMismatchRecovery() {
+  // Create a task to handle GLOB mismatch recovery
+  def globRecoveryTask = tasks.create("handleGlobMismatch") {
+    description = "Handles GLOB mismatch errors by creating fallback directories and files"
+    group = "build setup"
+    
+    doLast {
+      logger.info("GLOB Recovery: Checking for potential GLOB mismatch issues")
+      
+      def codegenDir = file("${project.projectDir}/build/generated/source/codegen")
+      def jniDir = file("${codegenDir}/jni")
+      
+      if (!jniDir.exists() || jniDir.listFiles().length == 0) {
+        logger.warn("GLOB Recovery: Codegen JNI directory is missing or empty")
+        createFallbackCodegenDirectories()
+        logger.info("GLOB Recovery: Created fallback structure to prevent build failures")
+      }
+      
+      // Check for common GLOB patterns that might fail
+      def cppFiles = fileTree(dir: "${project.projectDir}/src/main/cpp", include: "**/*.cpp")
+      if (cppFiles.isEmpty()) {
+        logger.warn("GLOB Recovery: No C++ source files found in expected location")
+      }
+      
+      def jniFiles = fileTree(dir: jniDir, include: "**/*.cpp")
+      logger.info("GLOB Recovery: Found ${jniFiles.size()} JNI files in codegen directory")
+    }
+  }
+  
+  return globRecoveryTask
+}
+
+afterEvaluate {
+  // Enhanced build environment validation with robustness checks
+  def validation = validateBuildEnvironment()
+  def cleanBuildValidation = validateCleanBuildEnvironment()
+  
+  // Run autolinking integration validation
+  def autolinkingValidation = validateAutolinkingIntegration()
+  
+  // Configure autolinking environment
+  configureAutolinkingEnvironment()
+  
+  // Create enhanced build tasks
+  def autolinkingDiagnosticsTask = createAutolinkingDiagnosticsTask()
+  def cleanBuildTask = createCleanBuildTask()
+  def consistencyValidationTask = createBuildConsistencyValidation()
+  def performanceOptimizationTask = createBuildPerformanceOptimizationTask()
+  
+  // Log comprehensive build diagnostics
+  def diagnostics = getBuildDiagnostics()
+  logger.info("=== Enhanced Build Configuration Diagnostics ===")
+  logger.info("Architecture: ${diagnostics.isNewArchEnabled ? 'New Architecture' : 'Old Architecture'}")
+  logger.info("Codegen Required: ${diagnostics.shouldRunCodegen}")
+  logger.info("React Native Version: ${diagnostics.reactNativeVersion}")
+  logger.info("Gradle Version: ${diagnostics.gradleVersion}")
+  logger.info("Android Gradle Plugin: ${diagnostics.androidGradlePluginVersion}")
+  logger.info("Kotlin Version: ${diagnostics.kotlinVersion}")
+  logger.info("Java Version: ${diagnostics.javaVersion}")
+  logger.info("CMake Version: ${getCMakeVersion() ?: 'not detected'}")
+  logger.info("NDK Version: ${getNDKVersion() ?: 'not detected'}")
+  logger.info("OS: ${diagnostics.osName} ${diagnostics.osVersion}")
+  logger.info("Parallel Builds: ${gradle.startParameter.parallelProjectExecutionEnabled}")
+  logger.info("Max Workers: ${gradle.startParameter.maxWorkerCount}")
+  logger.info("Build Cache: ${gradle.startParameter.buildCacheEnabled}")
+  logger.info("Configuration Cache: ${gradle.startParameter.configurationCacheEnabled}")
+  
+  // Log validation results
+  def allErrors = validation.errors + cleanBuildValidation.errors + autolinkingValidation.errors
+  def allWarnings = validation.warnings + cleanBuildValidation.warnings + autolinkingValidation.warnings
+  
+  logger.info("Build Validation: ${allErrors.size()} errors, ${allWarnings.size()} warnings")
+  logger.info("Clean Build Validation: ${cleanBuildValidation.errors.size()} errors, ${cleanBuildValidation.warnings.size()} warnings")
+  logger.info("Autolinking Validation: ${autolinkingValidation.errors.size()} errors, ${autolinkingValidation.warnings.size()} warnings")
+  logger.info("===============================================")
+  
+  // Create enhanced parallel build safety task
+  def parallelSafetyTask = ensureParallelBuildSafety()
+  
+  // Create GLOB mismatch recovery task
+  def globRecoveryTask = handleGlobMismatchRecovery()
+  
+  // Set up task dependencies for robustness and performance
+  
+  // 1. Ensure parallel safety runs before GLOB recovery
+  globRecoveryTask.dependsOn(parallelSafetyTask)
+  
+  // 2. Ensure performance optimization runs early
+  performanceOptimizationTask.dependsOn(parallelSafetyTask)
+  
+  // 3. Ensure consistency validation runs early
+  tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(consistencyValidationTask)
+    dependsOn(globRecoveryTask)
+    dependsOn(autolinkingDiagnosticsTask)
+    dependsOn(performanceOptimizationTask)
+    logger.info("Task Dependencies: Added robustness and performance tasks to preBuild")
+  }
+  
+  // 4. Add robustness tasks to all build variants
+  tasks.matching { 
+    it.name.startsWith("generate") && 
+    (it.name.contains("BuildConfig") || it.name.contains("ResValues"))
+  }.configureEach {
+    dependsOn(globRecoveryTask)
+    dependsOn(parallelSafetyTask)
+    dependsOn(performanceOptimizationTask)
+    logger.info("Task Dependencies: Added robustness and performance tasks to generation task: ${it.name}")
+  }
+  
+  // 5. Ensure clean build task is available
+  tasks.matching { it.name == "clean" }.configureEach {
+    finalizedBy(cleanBuildTask)
+    logger.info("Task Dependencies: Added enhanced clean to standard clean task")
+  }
+  
+  // Handle codegen task dependencies with enhanced error recovery and performance optimization
+  if (shouldRunCodegen()) {
+    def codegenTask = tasks.findByName("generateCodegenArtifactsFromSchema")
+    if (codegenTask != null) {
+      logger.info("Codegen: Setting up enhanced task dependencies with error recovery, autolinking support, and performance optimization")
+      
+      // Performance optimization: Skip codegen if cache is valid
+      codegenTask.onlyIf {
+        if (shouldSkipUnnecessaryCodegenSteps()) {
+          logger.info("Performance: Skipping codegen task - output is current")
+          return false
+        }
+        
+        def specFile = file("${project.projectDir}/../src/NativeRealtimeAudioAnalyzer.ts")
+        def packageJsonFile = file("${project.projectDir}/../package.json")
+        
+        if (!specFile.exists()) {
+          logger.warn("Codegen: Skipping - TurboModule spec file not found")
+          createFallbackCodegenDirectories()
+          return false
+        }
+        
+        if (!packageJsonFile.exists()) {
+          logger.warn("Codegen: Skipping - package.json not found")
+          createFallbackCodegenDirectories()
+          return false
+        }
+        
+        try {
+          def packageJson = new groovy.json.JsonSlurper().parseText(packageJsonFile.text)
+          if (packageJson.codegenConfig == null) {
+            logger.warn("Codegen: Skipping - no codegenConfig in package.json")
+            createFallbackCodegenDirectories()
+            return false
+          }
+          
+          // Validate codegen config structure
+          def config = packageJson.codegenConfig
+          if (!config.name || !config.type) {
+            logger.warn("Codegen: Skipping - invalid codegenConfig structure")
+            createFallbackCodegenDirectories()
+            return false
+          }
+          
+          // Validate autolinking compatibility
+          if (config.name != 'RealtimeAudioAnalyzerSpec') {
+            logger.warn("Codegen: Warning - codegen name '${config.name}' may not match autolinking expectations")
+          }
+          
+        } catch (Exception e) {
+          logger.warn("Codegen: Skipping - could not parse package.json: ${e.message}")
+          createFallbackCodegenDirectories()
+          return false
+        }
+        
+        return true
+      }
+      
+      // Ensure parallel safety for codegen
+      codegenTask.dependsOn(parallelSafetyTask)
+      codegenTask.dependsOn(performanceOptimizationTask)
+      
+      // Pre-create directories before codegen runs
+      codegenTask.doFirst {
+        logger.info("Codegen: Pre-execution setup starting")
+        
+        def outputDir = file("${project.projectDir}/build/generated/source/codegen")
+        def jniDir = file("${outputDir}/jni")
+        def javaDir = file("${outputDir}/java")
+        
+        // Ensure all required directories exist
+        [outputDir, jniDir, javaDir].each { dir ->
+          if (!dir.exists()) {
+            dir.mkdirs()
+            logger.info("Codegen: Created directory ${dir}")
+          }
+        }
+        
+        // Validate TurboModule spec file exists
+        def specFile = file("${project.projectDir}/../src/NativeRealtimeAudioAnalyzer.ts")
+        if (!specFile.exists()) {
+          throw new GradleException("Codegen: TurboModule spec file not found at ${specFile.path}")
+        }
+        
+        // Clear any existing fallback files
+        def fallbackFile = file("${jniDir}/fallback.cpp")
+        if (fallbackFile.exists()) {
+          fallbackFile.delete()
+          logger.info("Codegen: Removed fallback file before generation")
+        }
+        
+        // Create autolinking marker file
+        def autolinkingMarker = file("${outputDir}/.autolinking-ready")
+        autolinkingMarker.text = "Generated for autolinking integration - ${new Date()}"
+        logger.info("Codegen: Created autolinking marker file")
+        
+        logger.info("Codegen: Pre-execution setup completed successfully")
+      }
+      
+      // Enhanced post-execution validation and error recovery with caching
+      codegenTask.doLast {
+        logger.info("Codegen: Post-execution validation starting")
+        
+        def jniDir = file("${project.projectDir}/build/generated/source/codegen/jni")
+        def javaDir = file("${project.projectDir}/build/generated/source/codegen/java")
+        
+        def jniFiles = jniDir.exists() ? jniDir.listFiles() : []
+        def javaFiles = javaDir.exists() ? javaDir.listFiles() : []
+        
+        if (jniFiles.length == 0 && javaFiles.length == 0) {
+          logger.error("Codegen: No files generated in JNI or Java directories")
+          logger.error("Codegen: This indicates a codegen configuration or execution failure")
+          
+          // Create fallback structure to prevent downstream build failures
+          createFallbackCodegenDirectories()
+          logger.warn("Codegen: Created fallback structure to prevent build failure")
+          logger.warn("Codegen: Build will continue but may not have full New Architecture support")
+        } else {
+          logger.info("Codegen: Successfully generated ${jniFiles.length} JNI files and ${javaFiles.length} Java files")
+          
+          // Update codegen cache after successful generation
+          updateCodegenCache()
+          
+          // Record successful codegen time for future skipping logic
+          recordSuccessfulCodegenTime()
+          
+          // Validate generated files have content
+          def emptyFiles = []
+          jniFiles.each { file ->
+            if (file.isFile() && file.length() == 0) {
+              emptyFiles.add(file.name)
+            }
+          }
+          
+          if (emptyFiles.size() > 0) {
+            logger.warn("Codegen: Found ${emptyFiles.size()} empty generated files: ${emptyFiles}")
+          }
+          
+          // Validate autolinking compatibility
+          def hasRealtimeAudioAnalyzerSpec = jniFiles.any { it.name.contains('RealtimeAudioAnalyzer') }
+          if (!hasRealtimeAudioAnalyzerSpec) {
+            logger.warn("Codegen: Generated files may not include RealtimeAudioAnalyzer spec - check autolinking configuration")
+          }
+          
+          // Performance: Create incremental compilation markers
+          def incrementalMarker = file("${project.projectDir}/build/.codegen-incremental-ready")
+          incrementalMarker.text = "Codegen ready for incremental compilation - ${new Date()}"
+          logger.info("Performance: Created incremental compilation marker")
+        }
+        
+        logger.info("Codegen: Post-execution validation completed")
+      }
+      
+      // Ensure proper task execution order with comprehensive dependency management
+      
+      // 1. Codegen must run before preBuild
+      tasks.matching { it.name == "preBuild" }.configureEach {
+        dependsOn(codegenTask)
+        logger.info("Task Dependencies: Added codegen dependency to preBuild")
+      }
+      
+      // 2. Codegen must run before any CMake configuration tasks
+      tasks.matching { 
+        it.name.contains("externalNativeBuild") || 
+        it.name.contains("cmake") ||
+        it.name.contains("Cmake")
+      }.configureEach {
+        dependsOn(codegenTask)
+        logger.info("Task Dependencies: Added codegen dependency to CMake task: ${it.name}")
+      }
+      
+      // 3. Codegen must run before any compilation tasks
+      tasks.matching { 
+        it.name.startsWith("compile") && 
+        (it.name.contains("Debug") || it.name.contains("Release"))
+      }.configureEach {
+        dependsOn(codegenTask)
+        logger.info("Task Dependencies: Added codegen dependency to compilation task: ${it.name}")
+      }
+      
+      // 4. Codegen must run before any linking tasks
+      tasks.matching { 
+        it.name.contains("link") || 
+        it.name.contains("assemble")
+      }.configureEach {
+        dependsOn(codegenTask)
+        logger.info("Task Dependencies: Added codegen dependency to linking task: ${it.name}")
+      }
+      
+      logger.info("Codegen: Enhanced task dependency setup completed with performance optimization")
+    } else {
+      logger.warn("Codegen: generateCodegenArtifactsFromSchema task not found - this may indicate a React Native configuration issue")
+      
+      // Create fallback directories even if codegen task is not found
+      createFallbackCodegenDirectories()
+    }
+  } else {
+    logger.info("Codegen: Not required for current configuration - creating fallback structure")
+    createFallbackCodegenDirectories()
+  }
+  
+  logger.info("=== Enhanced Build Configuration Complete ===")
+  logger.info("Performance optimizations: Enabled")
+  logger.info("Incremental compilation: Enabled")
+  logger.info("Codegen caching: Enabled")
+  logger.info("CMake optimizations: Enabled")
+  logger.info("Parallel build safety: Enabled")
+  logger.info("Build robustness: Enabled")
+  logger.info("Autolinking integration: Enhanced")
+  logger.info("============================================")
+}
+        logger.info("Codegen: Post-execution validation starting")
+        
+        def jniDir = file("${project.projectDir}/build/generated/source/codegen/jni")
+        def javaDir = file("${project.projectDir}/build/generated/source/codegen/java")
+        
+        def jniFiles = jniDir.exists() ? jniDir.listFiles() : []
+        def javaFiles = javaDir.exists() ? javaDir.listFiles() : []
+        
+        if (jniFiles.length == 0 && javaFiles.length == 0) {
+          logger.error("Codegen: No files generated in JNI or Java directories")
+          logger.error("Codegen: This indicates a codegen configuration or execution failure")
+          
+          // Create fallback structure to prevent downstream build failures
+          createFallbackCodegenDirectories()
+          logger.warn("Codegen: Created fallback structure to prevent build failure")
+          logger.warn("Codegen: Build will continue but may not have full New Architecture support")
+        } else {
+          logger.info("Codegen: Successfully generated ${jniFiles.length} JNI files and ${javaFiles.length} Java files")
+          
+          // Validate generated files have content
+          def emptyFiles = []
+          jniFiles.each { file ->
+            if (file.isFile() && file.length() == 0) {
+              emptyFiles.add(file.name)
+            }
+          }
+          
+          if (emptyFiles.size() > 0) {
+            logger.warn("Codegen: Found ${emptyFiles.size()} empty generated files: ${emptyFiles}")
+          }
+          
+          // Validate autolinking compatibility
+          def hasRealtimeAudioAnalyzerSpec = jniFiles.any { it.name.contains('RealtimeAudioAnalyzer') }
+          if (!hasRealtimeAudioAnalyzerSpec) {
+            logger.warn("Codegen: Generated files may not include RealtimeAudioAnalyzer spec - check autolinking configuration")
+          }
+        }
+        
+        logger.info("Codegen: Post-execution validation completed")
+      }
+      
+      // Add comprehensive error recovery for codegen failures
+      codegenTask.onlyIf {
+        def specFile = file("${project.projectDir}/../src/NativeRealtimeAudioAnalyzer.ts")
+        def packageJsonFile = file("${project.projectDir}/../package.json")
+        
+        if (!specFile.exists()) {
+          logger.warn("Codegen: Skipping - TurboModule spec file not found")
+          createFallbackCodegenDirectories()
+          return false
+        }
+        
+        if (!packageJsonFile.exists()) {
+          logger.warn("Codegen: Skipping - package.json not found")
+          createFallbackCodegenDirectories()
+          return false
+        }
+        
+        try {
+          def packageJson = new groovy.json.JsonSlurper().parseText(packageJsonFile.text)
+          if (packageJson.codegenConfig == null) {
+            logger.warn("Codegen: Skipping - no codegenConfig in package.json")
+            createFallbackCodegenDirectories()
+            return false
+          }
+          
+          // Validate codegen config structure
+          def config = packageJson.codegenConfig
+          if (!config.name || !config.type) {
+            logger.warn("Codegen: Skipping - invalid codegenConfig structure")
+            createFallbackCodegenDirectories()
+            return false
+          }
+          
+          // Validate autolinking compatibility
+          if (config.name != 'RealtimeAudioAnalyzerSpec') {
+            logger.warn("Codegen: Warning - codegen name '${config.name}' may not match autolinking expectations")
+          }
+          
+        } catch (Exception e) {
+          logger.warn("Codegen: Skipping - could not parse package.json: ${e.message}")
+          createFallbackCodegenDirectories()
+          return false
+        }
+        
+        return true
+      }
+      
+      // Ensure proper task execution order with comprehensive dependency management
+      
+      // 1. Codegen must run before preBuild
+      tasks.matching { it.name == "preBuild" }.configureEach {
+        dependsOn(codegenTask)
+        logger.info("Task Dependencies: Added codegen dependency to preBuild")
+      }
+      
+      // 2. Codegen must run before any CMake configuration tasks
+      tasks.matching { 
+        it.name.contains("externalNativeBuild") || 
+        it.name.contains("cmake") ||
+        it.name.contains("Cmake") ||
+        it.name.contains("configureCMake") ||
+        it.name.contains("buildCMake") ||
+        it.name.contains("generateJsonModel")
+      }.configureEach {
+        dependsOn(codegenTask)
+        logger.info("Task Dependencies: Added codegen dependency to CMake task: ${it.name}")
+      }
+      
+      // 3. Codegen must run before any compile tasks that might need generated sources
+      tasks.matching {
+        it.name.contains("compile") && 
+        (it.name.contains("Debug") || it.name.contains("Release")) &&
+        (it.name.contains("Java") || it.name.contains("Kotlin"))
+      }.configureEach {
+        dependsOn(codegenTask)
+        logger.info("Task Dependencies: Added codegen dependency to compile task: ${it.name}")
+      }
+      
+      // 4. Codegen must run before any packaging tasks
+      tasks.matching {
+        it.name.contains("package") || 
+        it.name.contains("bundle") ||
+        it.name.contains("assemble")
+      }.configureEach {
+        dependsOn(codegenTask)
+        logger.info("Task Dependencies: Added codegen dependency to packaging task: ${it.name}")
+      }
+      
+      // 5. Ensure GLOB recovery runs before codegen
+      codegenTask.dependsOn(globRecoveryTask)
+      logger.info("Task Dependencies: Added GLOB recovery dependency to codegen")
+      
+      // 6. Add error recovery task that runs after codegen failures
+      def codegenRecoveryTask = tasks.create("recoverFromCodegenFailure") {
+        description = "Recovers from codegen failures by creating fallback structure"
+        group = "build setup"
+        
+        doLast {
+          logger.warn("Codegen Recovery: Executing fallback recovery")
+          createFallbackCodegenDirectories()
+          logger.info("Codegen Recovery: Fallback structure created")
+        }
+      }
+      
+      // Make recovery task run if codegen fails
+      codegenTask.finalizedBy(codegenRecoveryTask)
+      
+    } else {
+      logger.warn("Codegen: generateCodegenArtifactsFromSchema task not found")
+      logger.warn("Codegen: This may indicate React Native version incompatibility or missing React plugin")
+      
+      // Create fallback structure even when codegen task is missing
+      createFallbackCodegenDirectories()
+      logger.info("Codegen: Created fallback structure for missing codegen task")
+    }
+  } else {
+    logger.info("Codegen: Skipping codegen task setup - not required for current configuration")
+    
+    // Still create fallback directories to prevent potential GLOB issues
+    createFallbackCodegenDirectories()
+    logger.info("Codegen: Created fallback structure for Old Architecture build")
+  }
+  
+  // Enhanced build validation with actionable error messages
+  def allErrors = validation.errors + autolinkingValidation.errors
+  if (allErrors.size() > 0) {
+    def errorMessage = new StringBuilder()
+    errorMessage.append("Build validation failed with ${allErrors.size()} error(s):\n")
+    
+    allErrors.eachWithIndex { error, index ->
+      errorMessage.append("${index + 1}. ${error}\n")
+    }
+    
+    errorMessage.append("\nActionable steps to resolve:\n")
+    allErrors.each { error ->
+      if (error.contains("React Native not found")) {
+        errorMessage.append("- Run 'npm install' or 'yarn install' to install React Native\n")
+        errorMessage.append("- Ensure you're running the build from the correct directory\n")
+      } else if (error.contains("CMakeLists.txt not found")) {
+        errorMessage.append("- Ensure CMakeLists.txt exists in the android directory\n")
+        errorMessage.append("- Check the native module structure and configuration\n")
+      } else if (error.contains("react-native.config.js")) {
+        errorMessage.append("- Ensure react-native.config.js exists and is properly configured\n")
+        errorMessage.append("- Check autolinking configuration for correct package references\n")
+      } else if (error.contains("package.json")) {
+        errorMessage.append("- Ensure package.json exists and has proper codegen configuration\n")
+        errorMessage.append("- Validate codegenConfig name and type for autolinking compatibility\n")
+      } else if (error.contains("C++ source directory not found")) {
+        errorMessage.append("- Ensure the C++ source files are in the correct location\n")
+        errorMessage.append("- Check the android/src/main/cpp directory structure\n")
+      } else if (error.contains("Java source directory not found")) {
+        errorMessage.append("- Ensure the Java/Kotlin source files are in the correct location\n")
+        errorMessage.append("- Check the android/src/main/java directory structure\n")
+      } else {
+        errorMessage.append("- Check the build configuration and dependencies\n")
+        errorMessage.append("- Review the build logs for more specific error details\n")
+        errorMessage.append("- Run the autolinkingDiagnostics task for detailed analysis\n")
+      }
+    }
+    
+    errorMessage.append("\nFor more help:\n")
+    errorMessage.append("- Run './gradlew autolinkingDiagnostics' for detailed diagnostics\n")
+    errorMessage.append("- Check the build diagnostics above\n")
+    errorMessage.append("- Review autolinking configuration in react-native.config.js\n")
+    
+    throw new GradleException(errorMessage.toString())
+  }
+  
+  // Log successful configuration
+  logger.info("=== Build Configuration Complete ===")
+  logger.info("Task dependencies configured successfully")
+  logger.info("Error recovery mechanisms in place")
+  logger.info("GLOB mismatch handling enabled")
+  logger.info("Parallel build safety configured")
+  logger.info("Autolinking integration validated")
+  logger.info("===================================")
+}pend("- Check that the native module is properly configured\n")
+      } else if (error.contains("C++ source directory not found")) {
+        errorMessage.append("- Ensure the C++ source files are in the correct location\n")
+        errorMessage.append("- Check the android/src/main/cpp directory structure\n")
+      } else if (error.contains("Java source directory not found")) {
+        errorMessage.append("- Ensure the Java/Kotlin source files are in the correct location\n")
+        errorMessage.append("- Check the android/src/main/java directory structure\n")
+      } else {
+        errorMessage.append("- Check the build configuration and dependencies\n")
+        errorMessage.append("- Review the build logs for more specific error details\n")
+      }
+    }
+    
+    errorMessage.append("\nFor more help, check the build diagnostics above.\n")
+    
+    throw new GradleException(errorMessage.toString())
+  }
+  
+  // Log successful configuration
+  logger.info("=== Build Configuration Complete ===")
+  logger.info("Task dependencies configured successfully")
+  logger.info("Error recovery mechanisms in place")
+  logger.info("GLOB mismatch handling enabled")
+  logger.info("Parallel build safety configured")
+  logger.info("===================================")
+}

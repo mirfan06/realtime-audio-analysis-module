@@ -1,0 +1,31 @@
+{
+  "timestamp": "2026-01-24T11:18:09.833Z",
+  "version": "2.0",
+  "environment": {
+    "nodeVersion": "v22.19.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "maxMemory": 5636096,
+    "freeMemory": 4601528
+  },
+  "optimizations": {
+    "codegenCaching": {
+      "enabled": true,
+      "reason": "Test environment"
+    },
+    "incrementalCompilation": true,
+    "buildOutputCaching": true,
+    "parallelCompilation": true,
+    "cmakeOptimizations": {
+      "cppDirExists": true,
+      "kissFFTDirExists": true,
+      "codegenJniDirExists": false
+    }
+  },
+  "metrics": {
+    "architecture": "Test",
+    "codegenRequired": false,
+    "buildDirSize": 0,
+    "buildDirSizeFormatted": "0 B"
+  }
+}
